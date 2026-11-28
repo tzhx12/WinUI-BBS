@@ -34,7 +34,7 @@ const props = defineProps<{ Parameter: PageParameter }>()
 const site = useSite(),
   router = useRouter()
 const isTrash = props.Parameter.path.startsWith('/account/trash/')
-const page = ref(1)
+const page = ref(Math.max(1, Number(props.Parameter.query.page) || 1))
 const targetLocation = ref<{ replyId: string; rootId: string; childPage: number | null } | null>(null)
 let locatedReply = ''
 const likeButton = ref<InstanceType<typeof ToggleButton> | null>(null)
@@ -59,7 +59,11 @@ const replyEditor = ref<InstanceType<typeof EditorComposer> | null>(null)
 const editorVersion = ref(0)
 const isPublic = computed(() => ['published', 'hidden'].includes(data.value?.post.status || ''))
 const canReply = computed(
-  () => !isTrash && isPublic.value && site.user.value?.permissions?.includes('replies.create'),
+  () =>
+    !isTrash &&
+    isPublic.value &&
+    !site.user.value?.isBanned &&
+    !!site.user.value?.permissions?.includes('replies.create'),
 )
 watch(site.token, reload)
 watch(
@@ -78,10 +82,14 @@ watch(data, (value) => {
   if (props.Parameter.path !== path) void router.replace({ path, query: props.Parameter.query })
 })
 async function goPage(value: number) {
-  if (targetLocation.value) {
+  if (targetLocation.value || props.Parameter.query.reply) {
     targetLocation.value = null
     locatedReply = ''
-    void router.replace({ path: props.Parameter.path, query: { ...props.Parameter.query, reply: undefined } })
+    await router.replace({
+      path: props.Parameter.path,
+      query: { ...props.Parameter.query, reply: undefined, page: String(value) },
+    })
+    return
   }
   page.value = value
   await reload()
@@ -128,7 +136,8 @@ async function unlock(condition: string) {
       error.value = '当前用户组没有回复权限'
       return
     }
-    document.querySelector('.reply-compose')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    document.querySelector('.reply-compose')?.scrollIntoView({ behavior, block: 'center' })
     document
       .querySelector<HTMLElement>('.reply-compose [contenteditable="true"]')
       ?.focus({ preventScroll: true })
@@ -168,12 +177,22 @@ async function reply() {
         token: site.token.value,
         body: await replyEditor.value!.submission(),
       })
-      await replyEditor.value!.clearDraft()
-      await site.refreshUser()
     }, '回复已发送')
   ) {
+    await replyEditor.value?.clearDraft().catch(() => {})
+    void site.refreshUser().catch(() => {})
     editorVersion.value++
-    page.value = Math.ceil(((data.value?.totalThreadCount || 0) + 1) / (data.value?.pageSize || 20))
+    const lastPage = Math.ceil(((data.value?.totalThreadCount || 0) + 1) / (data.value?.pageSize || 20))
+    if (targetLocation.value || props.Parameter.query.reply) {
+      targetLocation.value = null
+      locatedReply = ''
+      await router.replace({
+        path: props.Parameter.path,
+        query: { ...props.Parameter.query, reply: undefined, page: String(lastPage) },
+      })
+      return
+    }
+    page.value = lastPage
     await reload()
   }
 }

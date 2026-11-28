@@ -66,7 +66,7 @@ const flyout = computed(() =>
     <WinButton
       v-else
       class="account-signin"
-      label="登录 / 注册"
+      :label="site.settings.registrationEnabled ? '登录 / 注册' : '登录'"
       icon="person"
       subtle
       @click="site.authOpen.value = true"

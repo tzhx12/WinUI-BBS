@@ -445,7 +445,7 @@ export async function registerMediaRoutes(
           ])
           return result.rows[0]
         })
-        await flushStorageDeletions(uploadRoot)
+        await withStorageLock(() => flushStorageDeletions(uploadRoot))
         return { deleted: true }
       },
     )
@@ -630,20 +630,46 @@ export async function registerMediaRoutes(
           await client.query('DELETE FROM emoji_packs WHERE id=$1', [id])
           return []
         })
-        await flushStorageDeletions(uploadRoot)
+        await withStorageLock(() => flushStorageDeletions(uploadRoot))
         return { deleted: true }
       },
     )
+  }
+  async function retirePreviousSiteIcon(nextUrl: string) {
+    const retired = await inTransaction(async (client) => {
+      const current = await client.query<{ url: string }>(
+        "SELECT setting_value #>> '{}' AS url FROM app_settings WHERE setting_key='site_icon_url' FOR UPDATE",
+      )
+      const previousUrl = current.rows[0]?.url || ''
+      await client.query(
+        "UPDATE app_settings SET setting_value=$1::jsonb WHERE setting_key='site_icon_url'",
+        [JSON.stringify(nextUrl)],
+      )
+      if (!previousUrl.startsWith('/uploads/') || previousUrl === nextUrl) return false
+      const key = previousUrl.slice('/uploads/'.length)
+      const oldAsset = await client.query<StoredFile & { id: string }>(
+        "SELECT * FROM media_assets WHERE storage_key=$1 AND collection='site_icon' FOR UPDATE",
+        [key],
+      )
+      const row = oldAsset.rows[0]
+      if (!row) return false
+      const usedAsAvatar = await client.query(
+        'SELECT 1 FROM users WHERE avatar_url=$1 LIMIT 1',
+        [previousUrl],
+      )
+      if (usedAsAvatar.rowCount) return false
+      await queueStorageDeletion(client, row)
+      await client.query('DELETE FROM media_assets WHERE id=$1', [row.id])
+      return true
+    })
+    if (retired) await withStorageLock(() => flushStorageDeletions(uploadRoot))
   }
   app.post(
     '/api/admin/site-icon',
     { preHandler: adminPermissions.settings },
     async (request, reply) => {
       const asset = await saveUpload(request, uploadRoot, 'site_icon')
-      await query(
-        "UPDATE app_settings SET setting_value=$1::jsonb WHERE setting_key='site_icon_url'",
-        [JSON.stringify(asset.url)],
-      )
+      await retirePreviousSiteIcon(asset.url)
       return reply.code(201).send(asset)
     },
   )
@@ -651,9 +677,7 @@ export async function registerMediaRoutes(
     '/api/admin/site-icon',
     { preHandler: adminPermissions.settings },
     async () => {
-      await query(
-        "UPDATE app_settings SET setting_value='\"\"'::jsonb WHERE setting_key='site_icon_url'",
-      )
+      await retirePreviousSiteIcon('')
       return { reset: true }
     },
   )

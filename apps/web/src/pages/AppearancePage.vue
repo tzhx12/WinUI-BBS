@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, nextTick, watch } from 'vue'
 import { NumberBox, RadioButtons, RadioButton, ToggleSwitch } from 'winuionweb'
 import { useSite } from '../site'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -38,34 +38,50 @@ const darkTheme = computed({
     if (checked) setTheme('dark')
   },
 })
-watch(compactNavigation, (value) => localStorage.setItem('forum-compact-navigation', String(value)))
+let resetting = false
+watch(compactNavigation, (value) => {
+  if (!resetting) localStorage.setItem('forum-compact-navigation', String(value))
+})
 watch(fontScale, (value) => {
-  document.documentElement.style.setProperty('--forum-font-scale', String(value / 100))
-  localStorage.setItem('forum-font-scale', String(value))
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return
+  const clamped = Math.min(125, Math.max(90, Math.round(numeric)))
+  if (clamped !== value) {
+    fontScale.value = clamped
+    return
+  }
+  document.documentElement.style.setProperty('--forum-font-scale', String(clamped / 100))
+  if (!resetting) localStorage.setItem('forum-font-scale', String(clamped))
 })
 watch(accent, (value) => {
   document.documentElement.dataset.accent = String(value)
-  localStorage.setItem('forum-accent', String(value))
+  if (!resetting) localStorage.setItem('forum-accent', String(value))
 })
 function setTheme(value: 'light' | 'dark') {
   site.theme.value = value
   localStorage.setItem('forum-theme', value)
 }
-function reset() {
-  compactNavigation.value = false
-  fontScale.value = 100
-  accent.value = 'blue'
-  site.theme.value = 'light'
-  localStorage.removeItem('forum-compact-navigation')
-  localStorage.removeItem('forum-font-scale')
-  localStorage.removeItem('forum-accent')
-  localStorage.removeItem('forum-theme')
-  document.documentElement.style.setProperty('--forum-font-scale', '1')
-  // Keep the explicit default accent marker.  WinUI's Edge theme variables fall
-  // back to the browser's AccentColorText when the marker is absent, which makes
-  // the selected radio dot briefly black until the next reload.
-  document.documentElement.dataset.accent = 'blue'
-  site.notify('已恢复默认外观')
+async function reset() {
+  resetting = true
+  try {
+    compactNavigation.value = false
+    fontScale.value = 100
+    accent.value = 'blue'
+    site.theme.value = 'light'
+    await nextTick()
+    localStorage.removeItem('forum-compact-navigation')
+    localStorage.removeItem('forum-font-scale')
+    localStorage.removeItem('forum-accent')
+    localStorage.removeItem('forum-theme')
+    document.documentElement.style.setProperty('--forum-font-scale', '1')
+    // Keep the explicit default accent marker.  WinUI's Edge theme variables fall
+    // back to the browser's AccentColorText when the marker is absent, which makes
+    // the selected radio dot briefly black until the next reload.
+    document.documentElement.dataset.accent = 'blue'
+    site.notify('已恢复默认外观')
+  } finally {
+    resetting = false
+  }
 }
 </script>
 <template>

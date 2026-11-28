@@ -194,10 +194,15 @@ export async function withStorageLock<T>(work: () => Promise<T>) {
   try {
     return await work()
   } finally {
-    await client.query(
-      "SELECT pg_advisory_unlock(hashtext('forum-media-storage'))",
-    )
-    client.release()
+    try {
+      await client.query(
+        "SELECT pg_advisory_unlock(hashtext('forum-media-storage'))",
+      )
+    } catch {
+      // Connection may already be closed; releasing it still returns pool capacity.
+    } finally {
+      client.release()
+    }
   }
 }
 

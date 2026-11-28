@@ -83,6 +83,8 @@ watch(
       message.value = ''
       verificationCode.value = ''
       totpCode.value = ''
+      const invite = new URLSearchParams(window.location.hash.split('?')[1]).get('invite')
+      if (invite) invitationCode.value = invite
       resetCaptcha()
     }
   },

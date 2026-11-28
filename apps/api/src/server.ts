@@ -90,21 +90,18 @@ async function start() {
     }
   }
   let checkingStorage = false
-  const storageTimer = setInterval(
-    async () => {
-      if (checkingStorage) return
-      checkingStorage = true
-      try {
-        await storageMaintenance()
-      } finally {
-        checkingStorage = false
-      }
-    },
-    5 * 60 * 1000,
-  )
+  const runStorageMaintenance = async () => {
+    if (checkingStorage) return
+    checkingStorage = true
+    try {
+      await storageMaintenance()
+    } finally {
+      checkingStorage = false
+    }
+  }
+  const storageTimer = setInterval(runStorageMaintenance, 5 * 60 * 1000)
   storageTimer.unref()
   app.addHook('onClose', async () => clearInterval(storageTimer))
-  await storageMaintenance()
 
   const port = Number(process.env.PORT ?? 4000)
   startAutomaticUpdates(app)
@@ -112,6 +109,7 @@ async function start() {
     host: process.env.HOST || '127.0.0.1',
     port,
   })
+  void runStorageMaintenance()
   const entry = await setupPath()
   if (entry) {
     const socket = app.server.address()

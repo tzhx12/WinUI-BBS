@@ -69,6 +69,10 @@ export async function registerRequestSecurity(app: FastifyInstance) {
     if (request.protocol === 'https') reply.header('Strict-Transport-Security', 'max-age=31536000')
   })
   app.setErrorHandler((error, request, reply) => {
+    const pgCode = (error as { code?: string }).code
+    if (pgCode === '22P02') return reply.code(400).send({ error: '请求参数格式无效' })
+    if (pgCode === '22003') return reply.code(400).send({ error: '请求参数超出范围' })
+    if (pgCode === '23503') return reply.code(404).send({ error: '关联对象不存在' })
     const statusCode = (error as { statusCode?: number }).statusCode
     const status = typeof statusCode === 'number' && statusCode >= 400 ? statusCode : 500
     if (status === 500) {

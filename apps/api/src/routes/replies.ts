@@ -95,15 +95,20 @@ export async function registerReplyRoutes(
       const target = (
         await query<{
           root_id: string
-          child_number: number | null
+          child_before_count: number | null
           before_count: number
         }>(
-          `SELECT root.id AS root_id,r.child_number,
-         (SELECT COUNT(*)::int FROM replies prior WHERE prior.post_id=r.post_id AND prior.parent_reply_id IS NULL
-           AND (prior.deleted_at IS NULL OR EXISTS(SELECT 1 FROM replies child WHERE child.parent_reply_id=prior.id))
-           AND prior.floor_number<root.floor_number) AS before_count
-       FROM replies r JOIN replies root ON root.id=COALESCE(r.parent_reply_id,r.id)
-       WHERE r.id=$1 AND r.post_id=$2 AND r.deleted_at IS NULL`,
+          `SELECT root.id AS root_id,
+           CASE WHEN r.parent_reply_id IS NULL THEN NULL ELSE (
+             SELECT COUNT(*)::int FROM replies prior_child
+             WHERE prior_child.parent_reply_id=r.parent_reply_id AND prior_child.deleted_at IS NULL
+               AND prior_child.child_number<r.child_number
+           ) END AS child_before_count,
+           (SELECT COUNT(*)::int FROM replies prior WHERE prior.post_id=r.post_id AND prior.parent_reply_id IS NULL
+             AND (prior.deleted_at IS NULL OR EXISTS(SELECT 1 FROM replies child WHERE child.parent_reply_id=prior.id))
+             AND prior.floor_number<root.floor_number) AS before_count
+         FROM replies r JOIN replies root ON root.id=COALESCE(r.parent_reply_id,r.id)
+         WHERE r.id=$1 AND r.post_id=$2 AND r.deleted_at IS NULL`,
           [params.data.replyId, params.data.postId],
         )
       ).rows[0]
@@ -111,9 +116,10 @@ export async function registerReplyRoutes(
       const pageSize = (await contentLimits()).repliesPerPage
       return {
         page: Math.floor(target.before_count / pageSize) + 1,
-        childPage: target.child_number
-          ? Math.floor((target.child_number - 1) / 5) + 1
-          : null,
+        childPage:
+          target.child_before_count !== null
+            ? Math.floor(target.child_before_count / 5) + 1
+            : null,
         rootId: target.root_id,
       }
     },
@@ -159,8 +165,8 @@ export async function registerReplyRoutes(
             let notifyUid = post.author_uid
             if (parsed.data.parentReplyId) {
               const root = (
-                await client.query(
-                  'SELECT id,deleted_at FROM replies WHERE id=$1 AND post_id=$2 AND parent_reply_id IS NULL',
+                await client.query<{ id: string; author_uid: string | null; deleted_at: Date | null }>(
+                  'SELECT id,author_uid,deleted_at FROM replies WHERE id=$1 AND post_id=$2 AND parent_reply_id IS NULL',
                   [parsed.data.parentReplyId, postId.data],
                 )
               ).rows[0]
@@ -183,7 +189,7 @@ export async function registerReplyRoutes(
                   [parsed.data.replyToId],
                 )
                 notifyUid = target.rows[0]?.author_uid ?? ''
-              } else notifyUid = ''
+              } else notifyUid = root.deleted_at ? '' : (root.author_uid ?? '')
             }
             const created = await client.query(
               `INSERT INTO replies(post_id,author_uid,body,parent_reply_id,reply_to_id) VALUES($1,$2,$3::jsonb,$4,$5) RETURNING id,floor_number,child_number,parent_reply_id`,

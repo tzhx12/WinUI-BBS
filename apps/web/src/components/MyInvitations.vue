@@ -3,6 +3,7 @@ import { api } from '../api'
 import { useSite } from '../site'
 import { useResource } from '../composables/useResource'
 import type { Invitation } from '../types/admin'
+import { copyText } from '../utils'
 import ResourceState from './ui/ResourceState.vue'
 import WinButton from './ui/WinButton.vue'
 const site = useSite()
@@ -11,10 +12,10 @@ const { data, loading, error } = useResource(
   [],
 )
 async function copy(code: string) {
-  await navigator.clipboard.writeText(
+  const ok = await copyText(
     `${(site.settings.url || window.location.origin).replace(/\/$/, '')}/#/home?invite=${encodeURIComponent(code)}`,
   )
-  site.notify('邀请链接已复制')
+  site.notify(ok ? '邀请链接已复制' : '复制失败，请手动复制链接')
 }
 </script>
 <template>

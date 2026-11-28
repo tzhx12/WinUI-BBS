@@ -282,11 +282,11 @@ export async function registerEmailRoutes(app: FastifyInstance) {
       if (!parsed.success)
         return reply.code(400).send({ error: '请填写 6 位邮箱验证码，新密码需为 10–128 位' })
       await verifyTurnstile(request, parsed.data.turnstileToken, 'password-change')
-      const result = await inTransaction(async (client) => {
+      const verified = await inTransaction(async (client) => {
         const security = await emailSecurity(client)
         const user = (
-          await client.query<{ uid: string; uuid: string; email: string; retry: number }>(
-            `SELECT uid,uuid,email,GREATEST(0,CEIL(EXTRACT(EPOCH FROM password_changed_at+$2*INTERVAL '1 second'-NOW())))::int AS retry FROM users WHERE uid=$1 FOR UPDATE`,
+          await client.query<{ uid: string; email: string; retry: number }>(
+            `SELECT uid,email,GREATEST(0,CEIL(EXTRACT(EPOCH FROM password_changed_at+$2*INTERVAL '1 second'-NOW())))::int AS retry FROM users WHERE uid=$1 FOR UPDATE`,
             [request.user.uid, security.passwordChangeSeconds],
           )
         ).rows[0]!
@@ -298,8 +298,23 @@ export async function registerEmailRoutes(app: FastifyInstance) {
           parsed.data.code,
         )
         if (!challenge) return { error: '验证码错误、已过期或尝试次数过多', status: 400 }
-        const hash = await bcrypt.hash(parsed.data.password, 12)
-        await client.query('UPDATE email_challenges SET consumed_at=NOW() WHERE id=$1', [challenge])
+        return { challenge, passwordChangeSeconds: security.passwordChangeSeconds }
+      })
+      if ('error' in verified) return reply.code(verified.status!).send({ error: verified.error })
+      const hash = await bcrypt.hash(parsed.data.password, 12)
+      const result = await inTransaction(async (client) => {
+        const user = (
+          await client.query<{ uid: string; uuid: string; retry: number }>(
+            `SELECT uid,uuid,GREATEST(0,CEIL(EXTRACT(EPOCH FROM password_changed_at+$2*INTERVAL '1 second'-NOW())))::int AS retry FROM users WHERE uid=$1 FOR UPDATE`,
+            [request.user.uid, verified.passwordChangeSeconds],
+          )
+        ).rows[0]!
+        if (user.retry) return { error: `请在 ${user.retry} 秒后再更改密码`, status: 429 }
+        const consumed = await client.query(
+          'UPDATE email_challenges SET consumed_at=NOW() WHERE id=$1 AND consumed_at IS NULL AND expires_at>NOW() RETURNING id',
+          [verified.challenge],
+        )
+        if (!consumed.rowCount) return { error: '验证码错误、已过期或尝试次数过多', status: 400 }
         const updated = await client.query<{ session_version: number }>(
           'UPDATE users SET password_hash=$2,password_changed_at=NOW(),session_version=session_version+1,email_verified_at=COALESCE(email_verified_at,NOW()) WHERE uid=$1 RETURNING session_version',
           [user.uid, hash],

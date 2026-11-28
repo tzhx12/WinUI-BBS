@@ -59,14 +59,14 @@ NODE
 curl -fL --retry 3 --proto '=https' "$release_url" -o "$task_tmp/release.tar.gz"
 fi
 tar -tzf "$task_tmp/release.tar.gz" | node --input-type=module -e 'let s="";for await(const b of process.stdin)s+=b;for(const p of s.trim().split("\n"))if(p.startsWith("/")||p.split("/").includes(".."))throw Error("Unsafe archive")'
-if tar -tvzf "$task_tmp/release.tar.gz" | grep -Eq '^[lh]'; then echo 'Archive contains links' >&2; exit 1; fi
+if tar -tvzf "$task_tmp/release.tar.gz" | grep -Eq '(^[^-d]|^.{1,9}[sS])'; then echo 'Archive contains unsafe entries' >&2; exit 1; fi
 version=$(tar -xOf "$task_tmp/release.tar.gz" ./package.json | node --input-type=module -e 'let s="";for await(const b of process.stdin)s+=b;const {version}=JSON.parse(s);if(!/^\d+\.\d+\.\d+(?:-(?:rc(?:\.[1-9]\d*|\d+)|Alpha[.-][0-9a-f]{7,40}))?$/.test(version))throw Error("Invalid package version");console.log(version)')
 if [[ $# == 0 ]]; then
   [[ "v$version" == "$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).tag_name' "$task_tmp/release.json")" ]] || exit 1
 fi
 target="$root/releases/$version"
 install -d "$target"
-tar -xzf "$task_tmp/release.tar.gz" --no-same-owner -C "$target"
+(umask 022 && tar -xzf "$task_tmp/release.tar.gz" --no-same-owner --no-same-permissions -C "$target")
 chmod 755 "$target"
 [[ "$(node -p 'require(process.argv[1]).version' "$target/package.json")" == "$version" ]] || exit 1
 (cd "$target" && "$npm_bin" ci --omit=dev --workspace=apps/api --include-workspace-root=false --ignore-scripts)
@@ -82,6 +82,7 @@ runuser -u postgres -- psql --port "$pg_port" -v ON_ERROR_STOP=1 <<SQL
 CREATE ROLE winui_bbs LOGIN PASSWORD '$db_password';
 CREATE DATABASE winui_bbs OWNER winui_bbs;
 SQL
+runuser -u postgres -- psql --port "$pg_port" -d winui_bbs -c 'DO $$ BEGIN CREATE EXTENSION IF NOT EXISTS pg_trgm; EXCEPTION WHEN undefined_file OR feature_not_supported THEN NULL; END $$;' || true
 umask 077
 cat > "$root/shared/.env" <<ENV
 DATABASE_URL=postgresql://winui_bbs:$db_password@127.0.0.1:$pg_port/winui_bbs
@@ -94,8 +95,8 @@ FORUM_WEB_ROOT=$root/current/apps/web/dist
 FORUM_UPDATE_DIR=$root/shared/update
 PATH=$runtime_path
 ENV
-ln -s "$root/shared/data" "$target/apps/api/data"
-ln -s "$target" "$root/current"
+ln -sfn "$root/shared/data" "$target/apps/api/data"
+ln -sfn "$target" "$root/current"
 cat > /etc/systemd/system/winui-bbs.service <<UNIT
 [Unit]
 Description=WinUI-BBS

@@ -203,18 +203,35 @@ export async function registerReportRoutes(app: FastifyInstance) {
             "SELECT pg_advisory_xact_lock(hashtext('forum-review-bans'))",
           )
           const protectedUser = await client.query(
-            `SELECT 1 WHERE $1::bigint=1 OR $1::bigint=$2::bigint OR (
-             EXISTS(SELECT 1 FROM group_memberships gm JOIN group_permissions gp ON gp.group_id=gm.group_id
-               WHERE gm.user_uid=$1 AND gp.permission_key='groups.manage' AND (gm.expires_at IS NULL OR gm.expires_at>NOW()))
-             AND NOT EXISTS(SELECT 1 FROM group_memberships gm JOIN group_permissions gp ON gp.group_id=gm.group_id
-               JOIN users u ON u.uid=gm.user_uid WHERE u.uid<>$1 AND u.status='active'
-                 AND (u.banned_until IS NULL OR u.banned_until<=NOW()) AND gp.permission_key='groups.manage'
-                 AND (gm.expires_at IS NULL OR gm.expires_at>NOW())))`,
+            `SELECT 1 WHERE $1::bigint=1 OR $1::bigint=$2::bigint
+             OR EXISTS(
+               SELECT 1 FROM group_memberships gm JOIN user_groups g ON g.id=gm.group_id
+               WHERE gm.user_uid=$1 AND g.group_type='global' AND (gm.expires_at IS NULL OR gm.expires_at>NOW())
+             )
+             OR (
+               NOT EXISTS(
+                 SELECT 1 FROM group_memberships gm JOIN user_groups g ON g.id=gm.group_id
+                 WHERE gm.user_uid=$2 AND g.group_type='global' AND (gm.expires_at IS NULL OR gm.expires_at>NOW())
+               )
+               AND EXISTS(
+                 SELECT 1 FROM group_memberships gm JOIN user_groups g ON g.id=gm.group_id
+                 WHERE gm.user_uid=$1 AND g.group_type IN ('management', 'global')
+                   AND (gm.expires_at IS NULL OR gm.expires_at>NOW())
+               )
+             )
+             OR (
+               EXISTS(SELECT 1 FROM group_memberships gm JOIN group_permissions gp ON gp.group_id=gm.group_id
+                 WHERE gm.user_uid=$1 AND gp.permission_key='groups.manage' AND (gm.expires_at IS NULL OR gm.expires_at>NOW()))
+               AND NOT EXISTS(SELECT 1 FROM group_memberships gm JOIN group_permissions gp ON gp.group_id=gm.group_id
+                 JOIN users u ON u.uid=gm.user_uid WHERE u.uid<>$1 AND u.status='active'
+                   AND (u.banned_until IS NULL OR u.banned_until<=NOW()) AND gp.permission_key='groups.manage'
+                   AND (gm.expires_at IS NULL OR gm.expires_at>NOW()))
+             )`,
             [uid, request.user.uid],
           )
           if (protectedUser.rowCount)
             throw Object.assign(
-              new Error('不能封禁自己、首位管理员或最后一位可用管理员'),
+              new Error('不能封禁自己、管理员或最后一位可用管理员'),
               { statusCode: 409 },
             )
           await client.query(

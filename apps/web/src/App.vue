@@ -48,9 +48,11 @@ const route = useRoute()
 const mode = ref<'loading' | 'ready' | 'setup' | 'pending' | 'error'>('loading')
 const error = ref('')
 const frame = ref<InstanceType<typeof Frame> | null>(null)
-const navigation = ref<{ IsPaneOpen: boolean } | null>(null)
+const paneOpen = ref(
+  typeof window === 'undefined' ? true : window.innerWidth >= 1080 && !site.compactNavigation.value,
+)
 function togglePane() {
-  if (navigation.value) navigation.value.IsPaneOpen = !navigation.value.IsPaneOpen
+  paneOpen.value = !paneOpen.value
 }
 const isAdmin = computed(() => route.path.startsWith('/admin/'))
 const permittedSections = computed(() =>
@@ -70,6 +72,9 @@ const selectedNavigation = computed(() =>
         ? '/home'
         : route.path,
 )
+function hasNavigationTag(items: NavigationItem[], tag: string): boolean {
+  return items.some((item) => item.Tag === tag || (item.MenuItems && hasNavigationTag(item.MenuItems, tag)))
+}
 
 function categoryItems(parent: string | null): NavigationItem[] {
   return site.categories.value
@@ -143,9 +148,18 @@ const footerItems = useNavigationItems(() => [
       ? [{ Tag: `/admin/${permittedSections.value[0]!.id}`, Content: '管理后台', Icon: '\ue713' }]
       : [{ Tag: '/appearance', Content: '外观设置', Icon: '\ue771' }]),
 ])
+const matchedSelectedNavigation = computed(() => {
+  const tag = selectedNavigation.value
+  return hasNavigationTag(menuItems.value, tag) || hasNavigationTag(footerItems.value, tag) ? tag : null
+})
+
+function closeMobilePane() {
+  if (window.innerWidth < 640) paneOpen.value = false
+}
 
 function navigate(_sender: unknown, args: { InvokedItemContainer: { Tag: string } }) {
   if (args.InvokedItemContainer.Tag.startsWith('admin-group:')) return
+  closeMobilePane()
   void router.push(args.InvokedItemContainer.Tag)
 }
 
@@ -170,10 +184,15 @@ async function initialize() {
 }
 
 async function setupComplete(value: { token: string; user: User }) {
-  await site.authenticate(value)
-  await site.load()
-  await router.replace('/home')
-  mode.value = 'ready'
+  try {
+    await site.authenticate(value)
+    await site.load()
+    await router.replace('/home')
+    mode.value = 'ready'
+  } catch {
+    error.value = '管理员已创建，但加载社区失败，请点击重新连接'
+    mode.value = 'error'
+  }
 }
 
 async function renderPage() {
@@ -214,6 +233,7 @@ async function renderPage() {
 }
 
 watch([mode, () => route.fullPath, canAccess], renderPage, { flush: 'post' })
+watch(() => route.fullPath, closeMobilePane)
 watch(
   () => route.path,
   (path) => {
@@ -257,6 +277,7 @@ onBeforeUnmount(() => {
       :Title="site.settings.title"
       :Subtitle="isAdmin ? '管理后台' : '社区'"
       :IsPaneToggleButtonVisible="mode === 'ready'"
+      :IsPaneOpen="paneOpen"
       :PaneToggleRequested="togglePane"
     >
       <TitleBarLeftHeader
@@ -286,7 +307,7 @@ onBeforeUnmount(() => {
 
     <NavigationView
       v-else
-      ref="navigation"
+      v-model:IsPaneOpen="paneOpen"
       class="app-navigation"
       :IsPaneToggleButtonVisible="false"
       :PaneDisplayMode="site.compactNavigation.value ? 'LeftCompact' : 'Auto'"
@@ -295,7 +316,7 @@ onBeforeUnmount(() => {
       :CompactModeThresholdWidth="640"
       :MenuItemsSource="menuItems"
       :FooterMenuItemsSource="footerItems"
-      :SelectedItem="selectedNavigation"
+      :SelectedItem="matchedSelectedNavigation"
       :IsSettingsVisible="false"
       IsBackButtonVisible="Collapsed"
       :AlwaysShowHeader="false"

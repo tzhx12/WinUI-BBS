@@ -1,7 +1,20 @@
-import { cp, mkdir, mkdtemp, rm, chmod } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, rm, chmod } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
+
+async function normalizeModes(directory, root = directory) {
+  await chmod(directory, 0o755)
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const full = join(directory, entry.name)
+    if (entry.isDirectory()) {
+      await normalizeModes(full, root)
+    } else {
+      const rel = full.slice(root.length + 1).replaceAll('\\', '/')
+      await chmod(full, rel === 'scripts/install.sh' ? 0o755 : 0o644)
+    }
+  }
+}
 
 const staging = await mkdtemp(join(tmpdir(), 'winui-bbs-package-'))
 try {
@@ -45,12 +58,14 @@ try {
       filter: (source) => !source.split(/[\\/]/).includes('uploads'),
     })
   }
+  await normalizeModes(staging)
   await mkdir('release', { recursive: true })
-  execFileSync(
-    'tar',
-    ['-czf', resolve('release/winui-bbs.tar.gz'), '-C', staging, '.'],
-    { stdio: 'inherit' },
-  )
+  const archive = resolve('release/winui-bbs.tar.gz')
+  await rm(archive, { force: true })
+  const tarArgs = process.platform === 'win32'
+    ? ['--mode=u=rwX,go=rX', '-czf', archive, '-C', staging, '.']
+    : ['-czf', archive, '-C', staging, '.']
+  execFileSync('tar', tarArgs, { stdio: 'inherit' })
   await cp('scripts/install.sh', 'release/install.sh')
 } finally {
   await rm(staging, { recursive: true, force: true })

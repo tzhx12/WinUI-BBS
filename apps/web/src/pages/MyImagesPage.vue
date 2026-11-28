@@ -7,7 +7,7 @@ import { useSite } from '../site'
 import { useResource } from '../composables/useResource'
 import type { MediaAsset, PageParameter } from '../types'
 import type { EmojiPack, MediaLimits, RemoteEmojiSettings } from '../types/admin'
-import { formatBytes } from '../utils'
+import { copyText, formatBytes } from '../utils'
 import PageHeader from '../components/ui/PageHeader.vue'
 import ResourceState from '../components/ui/ResourceState.vue'
 import WinButton from '../components/ui/WinButton.vue'
@@ -121,17 +121,26 @@ async function upload() {
     error.value = '请选择图片'
     return
   }
-  if (
-    await run(async () => {
-      for (const file of files)
+  let uploadedCount = 0
+  try {
+    const ok = await run(async () => {
+      for (const file of files) {
         await api(
           `/api/me/media?collection=${target.value}${target.value === 'emoji' ? `&packId=${packTarget.value}` : ''}`,
           { method: 'POST', token: site.token.value, body: uploadForm(file) },
         )
+        uploadedCount++
+      }
     }, '图片已上传')
-  ) {
-    uploadOpen.value = false
-    await reload()
+    if (ok) {
+      uploadOpen.value = false
+      await reload()
+    } else if (uploadedCount > 0) {
+      await reload()
+    }
+  } finally {
+    if (input.value) input.value.value = ''
+    fileNames.value = ''
   }
 }
 async function newPack() {
@@ -201,8 +210,8 @@ async function removePack(pack: EmojiPack) {
       await reload()
 }
 async function copy(image: MediaAsset) {
-  await navigator.clipboard.writeText(new URL(image.url, site.settings.url || window.location.origin).href)
-  site.notify('图片链接已复制')
+  const ok = await copyText(new URL(image.url, site.settings.url || window.location.origin).href)
+  site.notify(ok ? '图片链接已复制' : '复制失败，请手动复制链接')
 }
 </script>
 <template>

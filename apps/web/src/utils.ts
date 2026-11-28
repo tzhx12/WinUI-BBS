@@ -40,6 +40,32 @@ export function postPath(post: { id: string; category_slug: string; status?: str
     : `${categoryPath({ slug: post.category_slug })}/post/${post.id}`
 }
 
+export async function copyText(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      /* Fall back to execCommand below in restricted or non-secure contexts. */
+    }
+  }
+  if (typeof document === 'undefined') return false
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.append(textarea)
+  textarea.select()
+  try {
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    textarea.remove()
+  }
+}
+
 export const groupTypes = [
   { value: 'global', label: '全局管理员用户组' },
   { value: 'management', label: '管理用户组' },

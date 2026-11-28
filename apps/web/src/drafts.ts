@@ -14,20 +14,44 @@ export interface Draft {
 }
 let database: Promise<IDBDatabase> | undefined
 function open() {
-  return (database ??= new Promise((resolve, reject) => {
+  return (database ??= new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('winui-bbs-drafts', 1)
     request.onupgradeneeded = () => request.result.createObjectStore('drafts')
     request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(new Error('无法打开浏览器草稿存储'))
+    request.onerror = () => {
+      database = undefined
+      reject(new Error('无法打开浏览器草稿存储'))
+    }
   }))
+}
+export function isValidDraft(value: unknown): value is Draft {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Partial<Draft>
+  if (!record.body || !Array.isArray(record.body.blocks)) return false
+  if (!Array.isArray(record.assets)) return false
+  if (!record.metadata || typeof record.metadata !== 'object') return false
+  return record.assets.every(
+    (asset) =>
+      asset &&
+      typeof asset === 'object' &&
+      typeof asset.id === 'string' &&
+      typeof asset.name === 'string' &&
+      asset.file instanceof Blob,
+  )
 }
 export async function readDraft(key: string): Promise<Draft | undefined> {
   const db = await open()
-  return new Promise((resolve, reject) => {
+  const raw = await new Promise<unknown>((resolve, reject) => {
     const request = db.transaction('drafts').objectStore('drafts').get(key)
-    request.onsuccess = () => resolve(request.result as Draft | undefined)
+    request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(new Error('无法读取浏览器草稿'))
   })
+  if (raw === undefined) return undefined
+  if (!isValidDraft(raw)) {
+    await writeDraft(key).catch(() => {})
+    return undefined
+  }
+  return raw
 }
 export async function writeDraft(key: string, value?: Draft) {
   const db = await open()

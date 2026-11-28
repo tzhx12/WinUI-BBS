@@ -16,7 +16,10 @@ const router = useRouter(),
         ><WinButton label="返回用户后台" icon="back" @click="router.push('/account')"
       /></PageHeader>
       <EmptyState v-if="!site.user.value" title="登录后管理资料" icon="person"
-        ><WinButton label="登录 / 注册" accent @click="site.authOpen.value = true"
+        ><WinButton
+          :label="site.settings.registrationEnabled ? '登录 / 注册' : '登录'"
+          accent
+          @click="site.authOpen.value = true"
       /></EmptyState>
       <EmptyState v-else-if="site.user.value.isBanned" title="账号封禁期间无法更改资料" icon="lock" />
       <AccountProfileEditor v-else show-actions />

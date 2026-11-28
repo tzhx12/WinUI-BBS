@@ -97,20 +97,22 @@ export function replyExcerpt(body: Body, maximumCharacters = 10): string {
   return characters.slice(0, maximumCharacters).join('') + (characters.length > maximumCharacters ? '…' : '')
 }
 
-function textLength(value: unknown, key = ''): number {
+function textLength(value: unknown, key = '', depth = 0): number {
+  if (depth > 20) throw mediaError('正文结构层级过深')
   if (typeof value === 'string') {
     // Count visible text, including nested lists and captions, never URLs/formatting metadata.
     if (!['text', 'content', 'caption', 'code', ''].includes(key)) return 0
     if (key === 'code') return Array.from(value).length
     return Array.from(decodeHTML(value.replace(/<[^>]*>/g, ''))).length
   }
-  if (Array.isArray(value)) return value.reduce((sum, item) => sum + textLength(item), 0)
+  if (Array.isArray(value)) return value.reduce((sum, item) => sum + textLength(item, '', depth + 1), 0)
   if (value && typeof value === 'object')
-    return Object.entries(value).reduce((sum, [k, v]) => sum + textLength(v, k), 0)
+    return Object.entries(value).reduce((sum, [k, v]) => sum + textLength(v, k, depth + 1), 0)
   return 0
 }
 
-function inlineEmojiImages(value: unknown, key = ''): Array<{ id: string; url: string }> {
+function inlineEmojiImages(value: unknown, key = '', depth = 0): Array<{ id: string; url: string }> {
+  if (depth > 20) throw mediaError('正文结构层级过深')
   if (typeof value === 'string') {
     if (!['text', 'content', 'caption', ''].includes(key) || !value.includes('<')) return []
     const images: Array<{ id: string; url: string }> = []
@@ -127,13 +129,16 @@ function inlineEmojiImages(value: unknown, key = ''): Array<{ id: string; url: s
     visit(parseFragment(value))
     return images
   }
-  if (Array.isArray(value)) return value.flatMap((item) => inlineEmojiImages(item))
+  if (Array.isArray(value)) return value.flatMap((item) => inlineEmojiImages(item, '', depth + 1))
   if (value && typeof value === 'object')
-    return Object.entries(value).flatMap(([k, v]) => inlineEmojiImages(v, k))
+    return Object.entries(value).flatMap(([k, v]) => inlineEmojiImages(v, k, depth + 1))
   return []
 }
 
 export async function validateContent(body: Body, kind: 'post' | 'reply') {
+  const maxBodyBytes = kind === 'post' ? 1024 * 1024 : 512 * 1024
+  if (Buffer.byteLength(JSON.stringify(body)) > maxBodyBytes)
+    throw mediaError('正文数据过大，请精简内容或减少区块')
   const limits = await contentLimits()
   const chars = body.blocks.reduce((sum, block) => sum + textLength(block.data), 0)
   const inline = body.blocks

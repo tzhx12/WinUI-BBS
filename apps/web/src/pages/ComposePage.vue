@@ -28,7 +28,9 @@ const allowedCategories = computed(() =>
 )
 const requestedCategory = allowedCategories.value.find((c) => c.id === props.Parameter.query.category)?.id
 const category = ref(requestedCategory || allowedCategories.value[0]?.id || '')
-const canPost = computed(() => site.user.value?.permissions?.includes('posts.create'))
+const canPost = computed(
+  () => !site.user.value?.isBanned && !!site.user.value?.permissions?.includes('posts.create'),
+)
 const canSetReaderLevel = computed(() => site.user.value?.permissions?.includes('posts.set_reader_level'))
 const metadata = computed(() => ({
   title: title.value,
@@ -55,13 +57,15 @@ const requiresReview = computed(() => {
   )
 })
 async function publish() {
+  if (busy.value) return
   busy.value = true
   error.value = ''
+  let created: { post: { id: string; status: string } } | undefined
   try {
     const body = await editor.value!.save()
     if (title.value.trim().length < 4) throw new Error('标题至少需要 4 个字')
     if (!body.blocks.length) throw new Error('请输入帖子正文')
-    const result = await api<{ post: { id: string; status: string } }>('/api/posts', {
+    created = await api<{ post: { id: string; status: string } }>('/api/posts', {
       method: 'POST',
       token: site.token.value,
       body: await editor.value!.submission({
@@ -71,17 +75,17 @@ async function publish() {
         ...(canSetReaderLevel.value ? { minimumReaderLevel: readerLevel.value } : {}),
       }),
     })
-    await editor.value!.clearDraft()
-    await Promise.all([site.refreshUser(), site.loadCategories()])
-    site.notify(result.post.status === 'pending' ? '帖子已提交，等待审核' : '帖子已发布')
-    void router.replace(
-      postPath({
-        ...result.post,
-        category_slug: site.categories.value.find((item) => item.id === category.value)!.slug,
-      }),
-    )
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '发布失败'
+    busy.value = false
+    return
+  }
+  try {
+    await editor.value?.clearDraft().catch(() => {})
+    await Promise.all([site.refreshUser().catch(() => {}), site.loadCategories().catch(() => {})])
+    site.notify(created.post.status === 'pending' ? '帖子已提交，等待审核' : '帖子已发布')
+    const slug = site.categories.value.find((item) => item.id === category.value)?.slug
+    void router.replace(slug ? postPath({ ...created.post, category_slug: slug }) : `/post/${created.post.id}`)
   } finally {
     busy.value = false
   }
@@ -99,7 +103,7 @@ async function publish() {
       <InfoBar
         :IsOpen="true"
         v-else-if="!canPost"
-        Message="当前用户组没有发帖权限"
+        :Message="site.user.value?.isBanned ? '账号封禁期间仅可浏览' : '当前用户组没有发帖权限'"
         Severity="Warning"
         :IsClosable="false"
       />

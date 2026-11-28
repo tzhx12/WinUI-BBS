@@ -47,8 +47,8 @@ try {
     'no-dynamic-evaluation.patch',
   ]
   for (const patch of patches) run('git', ['apply', join(destination, patch)], source)
-  // Keep the upstream lock intact while installing its exact build toolchain.
-  run('npm', ['ci', '--no-audit', '--no-fund'], source)
+  // Keep the upstream lock intact while installing its exact build toolchain without third-party lifecycle scripts.
+  run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], source)
   const path = join(source, 'package.json')
   const metadata = JSON.parse(await readFile(path, 'utf8'))
   metadata.version = version

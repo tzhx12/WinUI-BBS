@@ -58,7 +58,10 @@ async function checkin() {
     ><template v-else
       ><h2>加入社区讨论</h2>
       <p class="secondary-text">登录后发布帖子、回复和每日签到。</p>
-      <WinButton label="登录 / 注册" accent @click="site.authOpen.value = true"
-    /></template>
+      <WinButton
+        :label="site.settings.registrationEnabled ? '登录 / 注册' : '登录'"
+        accent
+        @click="site.authOpen.value = true"
+      /></template>
   </section>
 </template>

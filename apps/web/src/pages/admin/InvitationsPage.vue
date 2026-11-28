@@ -5,6 +5,7 @@ import { api } from '../../api'
 import { useSite } from '../../site'
 import { useResource } from '../../composables/useResource'
 import type { Invitation, InvitationRule } from '../../types/admin'
+import { copyText } from '../../utils'
 import PageHeader from '../../components/ui/PageHeader.vue'
 import ResourceState from '../../components/ui/ResourceState.vue'
 import WinButton from '../../components/ui/WinButton.vue'
@@ -86,8 +87,8 @@ async function removeRule(rule: InvitationRule) {
 }
 async function copy(code: string) {
   const base = site.settings.url || window.location.origin
-  await navigator.clipboard.writeText(`${base.replace(/\/$/, '')}/#/home?invite=${encodeURIComponent(code)}`)
-  site.notify('邀请链接已复制')
+  const ok = await copyText(`${base.replace(/\/$/, '')}/#/home?invite=${encodeURIComponent(code)}`)
+  site.notify(ok ? '邀请链接已复制' : '复制失败，请手动复制链接')
 }
 </script>
 <template>

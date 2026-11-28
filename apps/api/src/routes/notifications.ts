@@ -30,7 +30,7 @@ export async function registerNotificationRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const parsed = z
         .object({
-          before: z.string().regex(/^\d+$/).optional(),
+          before: z.string().regex(/^\d{1,18}$/).optional(),
           kind: z.enum(['all', 'reply']).default('all'),
           page: z.coerce.number().int().min(1).max(1000000).default(1),
         })
@@ -179,9 +179,14 @@ export async function registerNotificationRoutes(app: FastifyInstance) {
     '/api/me/notifications/:id/read',
     { preHandler: authenticate },
     async (request, reply) => {
+      const params = z
+        .object({ id: z.string().regex(/^\d{1,18}$/) })
+        .safeParse(request.params)
+      if (!params.success)
+        return reply.code(400).send({ error: '通知编号无效' })
       const result = await query(
         'UPDATE notification_recipients SET read_at = COALESCE(read_at, NOW()) WHERE notification_id = $1 AND user_uid = $2 RETURNING notification_id',
-        [(request.params as { id: string }).id, request.user.uid],
+        [params.data.id, request.user.uid],
       )
       if (!result.rowCount) return reply.code(404).send({ error: '通知不存在' })
       return { read: true }

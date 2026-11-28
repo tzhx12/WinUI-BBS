@@ -56,6 +56,7 @@ export async function registerAdminRoutes(
     },
   )
   app.get('/api/admin/overview', { preHandler: adminPermissions.users }, async () => {
+    const tz = process.env.SITE_TIMEZONE ?? 'Asia/Singapore'
     const result = await query<{
       users: string
       posts: string
@@ -68,15 +69,17 @@ export async function registerAdminRoutes(
         (SELECT COUNT(*) FROM users)::text AS users,
         (SELECT COUNT(*) FROM posts WHERE status = 'published' AND deleted_at IS NULL)::text AS posts,
         (SELECT COUNT(*) FROM replies WHERE deleted_at IS NULL)::text AS replies,
-        (SELECT COUNT(*) FROM daily_checkins WHERE checkin_date = CURRENT_DATE)::text AS checkins,
+        (SELECT COUNT(*) FROM daily_checkins WHERE checkin_date = (NOW() AT TIME ZONE $1)::date)::text AS checkins,
         (SELECT COUNT(*) FROM posts WHERE status = 'pending' AND deleted_at IS NULL)::text AS pending,
         (SELECT COUNT(*) FROM media_assets)::text AS media`,
+      [tz],
     )
     const activity = await query(
       `SELECT to_char(date_bucket::date, 'YYYY-MM-DD') AS day, COUNT(p.id)::int AS posts
-       FROM generate_series(CURRENT_DATE - 6, CURRENT_DATE, interval '1 day') AS date_bucket
-       LEFT JOIN posts p ON p.created_at::date = date_bucket::date AND p.deleted_at IS NULL
+       FROM generate_series((NOW() AT TIME ZONE $1)::date - 6, (NOW() AT TIME ZONE $1)::date, interval '1 day') AS date_bucket
+       LEFT JOIN posts p ON (p.created_at AT TIME ZONE $1)::date = date_bucket::date AND p.deleted_at IS NULL
        GROUP BY date_bucket ORDER BY date_bucket`,
+      [tz],
     )
     const groups = await query(
       'SELECT id, name, group_type, (SELECT COUNT(*) FROM group_memberships gm WHERE gm.group_id = user_groups.id AND (gm.expires_at IS NULL OR gm.expires_at > NOW()))::int AS member_count FROM user_groups ORDER BY name',
@@ -136,62 +139,71 @@ export async function registerAdminRoutes(
       .safeParse(request.body)
     if (!parsed.success) return reply.code(400).send({ error: '请提供需要调整的用户字段' })
     const { uid } = request.params as { uid: string }
-    const current = await query<{ uid: string; experience: string; level_offset: number }>(
-      'SELECT uid, experience, level_offset FROM users WHERE uid = $1',
-      [uid],
-    )
-    if (!current.rows[0]) return reply.code(404).send({ error: '用户不存在' })
     const changes = parsed.data
-    if (current.rows[0].uid === '1' && (changes.status === 'suspended' || changes.banMinutes != null))
-      return reply.code(403).send({ error: '不可停用或封禁首位管理员' })
-    if (changes.status === 'suspended' || changes.banMinutes != null) {
-      const access = await query<{
-        is_manager: boolean
-        another_manager: boolean
-      }>(
-        `SELECT
-           EXISTS (SELECT 1 FROM group_memberships gm JOIN group_permissions gp ON gp.group_id = gm.group_id
-                   WHERE gm.user_uid = $1 AND gp.permission_key = 'groups.manage'
-                     AND (gm.expires_at IS NULL OR gm.expires_at > NOW())) AS is_manager,
-           EXISTS (SELECT 1 FROM group_memberships gm JOIN group_permissions gp ON gp.group_id = gm.group_id
-                   JOIN users u ON u.uid = gm.user_uid
-                   WHERE gm.user_uid <> $1 AND u.status = 'active' AND (u.banned_until IS NULL OR u.banned_until <= NOW()) AND gp.permission_key = 'groups.manage'
-                     AND (gm.expires_at IS NULL OR gm.expires_at > NOW())) AS another_manager`,
+    const updatedUser = await inTransaction(async (client) => {
+      if (changes.status === 'suspended' || changes.banMinutes != null) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext('forum-review-bans'))")
+      }
+      const current = await client.query<{ uid: string; experience: string; level_offset: number }>(
+        'SELECT uid, experience, level_offset FROM users WHERE uid = $1 FOR UPDATE',
         [uid],
       )
-      if (access.rows[0]?.is_manager && !access.rows[0]?.another_manager)
-        return reply.code(409).send({ error: '至少保留一位可管理用户组的活跃账号' })
-    }
-    const set: string[] = []
-    const values: unknown[] = []
-    if (changes.status) {
-      values.push(changes.status)
-      set.push(`status = $${values.length}`)
-    }
-    if (changes.banMinutes !== undefined) {
-      values.push(changes.banMinutes)
-      set.push(
-        `banned_until = CASE WHEN $${values.length}::integer IS NULL THEN NULL ELSE NOW() + $${values.length} * INTERVAL '1 minute' END`,
+      if (!current.rows[0]) throw Object.assign(new Error('用户不存在'), { statusCode: 404 })
+      if (current.rows[0].uid === '1' && (changes.status === 'suspended' || changes.banMinutes != null))
+        throw Object.assign(new Error('不可停用或封禁首位管理员'), { statusCode: 403 })
+      if (changes.status === 'suspended' || changes.banMinutes != null) {
+        const access = await client.query<{
+          is_manager: boolean
+          another_manager: boolean
+        }>(
+          `SELECT
+             EXISTS (SELECT 1 FROM group_memberships gm JOIN group_permissions gp ON gp.group_id = gm.group_id
+                     WHERE gm.user_uid = $1 AND gp.permission_key = 'groups.manage'
+                       AND (gm.expires_at IS NULL OR gm.expires_at > NOW())) AS is_manager,
+             EXISTS (SELECT 1 FROM group_memberships gm JOIN group_permissions gp ON gp.group_id = gm.group_id
+                     JOIN users u ON u.uid = gm.user_uid
+                     WHERE gm.user_uid <> $1 AND u.status = 'active' AND (u.banned_until IS NULL OR u.banned_until <= NOW()) AND gp.permission_key = 'groups.manage'
+                       AND (gm.expires_at IS NULL OR gm.expires_at > NOW())) AS another_manager`,
+          [uid],
+        )
+        if (access.rows[0]?.is_manager && !access.rows[0]?.another_manager)
+          throw Object.assign(new Error('至少保留一位可管理用户组的活跃账号'), { statusCode: 409 })
+      }
+      const set: string[] = []
+      const values: unknown[] = []
+      if (changes.status) {
+        values.push(changes.status)
+        set.push(`status = $${values.length}`)
+      }
+      if (changes.banMinutes !== undefined) {
+        values.push(changes.banMinutes)
+        set.push(
+          `banned_until = CASE WHEN $${values.length}::integer IS NULL THEN NULL ELSE NOW() + $${values.length} * INTERVAL '1 minute' END`,
+        )
+      }
+      if (changes.displayName) {
+        values.push(changes.displayName)
+        set.push(`display_name = $${values.length}`)
+      }
+      if (changes.level !== undefined) {
+        const level = await effectiveLevel(current.rows[0].experience, 0, client)
+        values.push(changes.level - level)
+        set.push(`level_offset = $${values.length}`)
+      }
+      values.push(uid)
+      const updated = await client.query(
+        `UPDATE users SET ${set.join(', ')} WHERE uid = $${values.length}
+         RETURNING uid, username, display_name, experience, level_offset, status, banned_until`,
+        values,
       )
-    }
-    if (changes.displayName) {
-      values.push(changes.displayName)
-      set.push(`display_name = $${values.length}`)
-    }
-    if (changes.level !== undefined) {
-      const level = await effectiveLevel(current.rows[0].experience, 0)
-      values.push(changes.level - level)
-      set.push(`level_offset = $${values.length}`)
-    }
-    values.push(uid)
-    const updated = await query(
-      `UPDATE users SET ${set.join(', ')} WHERE uid = $${values.length}
-       RETURNING uid, username, display_name, experience, level_offset, status, banned_until`,
-      values,
-    )
-    if (changes.level !== undefined) await grantLevelInvitations(uid)
-    await audit(request.user.uid, 'user.update', 'user', uid, changes)
-    return updated.rows[0]
+      if (changes.level !== undefined) await grantLevelInvitations(uid, client)
+      await client.query(
+        'INSERT INTO audit_events (actor_uid, action_key, target_type, target_id, details) VALUES ($1, $2, $3, $4, $5::jsonb)',
+        [request.user.uid, 'user.update', 'user', uid, JSON.stringify(changes)],
+      )
+      return updated.rows[0]
+    })
+    return updatedUser
   })
 
   app.get('/api/admin/groups', { preHandler: adminPermissions.groups }, async () => {

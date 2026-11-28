@@ -106,7 +106,7 @@ small {
   overflow: hidden;
   color: var(--text-primary);
   background: var(--SolidBackgroundFillColorBaseBrush);
-  font-size: 14px;
+  font-size: 1rem;
   --ContentControlThemeFontFamily:
     'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
 }
@@ -164,16 +164,19 @@ small {
 .app-frame > .win-frame-navigation-page {
   height: 100%;
   min-height: 0;
+  min-width: 0;
 }
 .page-scroll {
   height: 100%;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: clip;
   scrollbar-width: thin;
   scrollbar-color: var(--text-tertiary) transparent;
 }
 .page-content {
   width: 100%;
+  min-width: 0;
   max-width: 1560px;
   margin: 0 auto;
   padding: 32px 36px 48px;
@@ -228,6 +231,39 @@ small {
     background-color 83ms linear,
     border-color 83ms linear,
     color 83ms linear !important;
+}
+.selector-switch .win-selector-bar-item:not(.is-selected) .win-selector-bar-item-container-root {
+  background: var(--ControlFillColorDefaultBrush) !important;
+  border-color: var(--ControlStrokeColorDefaultBrush) !important;
+}
+.selector-switch .win-selector-bar-item.UnselectedPointerOver .win-selector-bar-item-container-root,
+.selector-switch .win-selector-bar-item.UnselectedPressed .win-selector-bar-item-container-root {
+  background: var(--ControlFillColorSecondaryBrush) !important;
+}
+.selector-switch .win-selector-bar-item.is-selected .win-selector-bar-item-container-root {
+  background: var(--AccentFillColorDefaultBrush) !important;
+  border-color: var(--AccentFillColorDefaultBrush) !important;
+}
+.selector-switch .win-selector-bar-item.SelectedPointerOver .win-selector-bar-item-container-root {
+  background: var(--AccentFillColorSecondaryBrush) !important;
+  border-color: var(--AccentFillColorSecondaryBrush) !important;
+}
+.selector-switch .win-selector-bar-item.SelectedPressed .win-selector-bar-item-container-root {
+  background: var(--AccentFillColorTertiaryBrush) !important;
+  border-color: var(--AccentFillColorTertiaryBrush) !important;
+}
+.selector-switch .win-selector-bar-item:not(.is-selected) .win-selector-bar-item-text,
+.selector-switch .win-selector-bar-item:not(.is-selected) .win-selector-bar-item-icon {
+  color: var(--TextFillColorPrimaryBrush) !important;
+}
+.selector-switch .win-selector-bar-item.is-selected .win-selector-bar-item-text,
+.selector-switch .win-selector-bar-item.is-selected .win-selector-bar-item-icon {
+  color: var(--TextOnAccentFillColorPrimaryBrush) !important;
+}
+.win-infobar .win-infobar-panel.is-vertical > .win-infobar-message,
+.win-infobar .win-infobar-panel.is-vertical > .win-infobar-title {
+  width: auto !important;
+  max-width: 100%;
 }
 .selector-switch .win-selector-bar-item-text {
   white-space: nowrap !important;
@@ -344,6 +380,8 @@ html.theme-dark {
 .community-hero {
   position: relative;
   isolation: isolate;
+  min-width: 0;
+  overflow-x: clip;
   margin: -32px -36px 28px;
   padding: 36px 36px 16px;
 }
@@ -445,6 +483,7 @@ html.theme-dark {
 }
 .category-carousel {
   position: relative;
+  min-width: 0;
 }
 .category-carousel-viewport {
   display: grid;
@@ -715,9 +754,10 @@ html.theme-dark {
 }
 .post-list-copy h2 {
   margin: 8px 0 7px;
-  font-size: 17px;
+  font-size: calc(17px * var(--forum-font-scale, 1));
   font-weight: 600;
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 .post-list-labels,
 .post-labels,
@@ -729,6 +769,7 @@ html.theme-dark {
 }
 .post-excerpt {
   margin: 0 0 9px;
+  font-size: calc(14px * var(--forum-font-scale, 1));
   color: var(--text-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -863,7 +904,7 @@ html.theme-dark {
   max-width: 100%;
 }
 .editor-composer .ce-paragraph {
-  font-size: 15px;
+  font-size: calc(15px * var(--forum-font-scale, 1));
   line-height: 1.8;
 }
 .editor-actions {
@@ -909,7 +950,7 @@ html.theme-dark {
   padding: 4px 4px 12px;
 }
 .emoji-picker-heading strong {
-  font-size: 14px;
+  font-size: 1rem;
   overflow-wrap: anywhere;
 }
 .emoji-picker-heading small,
@@ -995,7 +1036,7 @@ html.theme-dark {
 }
 .user-space-followers {
   margin: 8px 0 0;
-  font-size: 14px;
+  font-size: 1rem;
 }
 .user-space-followers strong {
   font-weight: 600;
@@ -1032,7 +1073,7 @@ html.theme-dark {
   padding: 4px 12px;
   margin: 4px 0;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 1rem;
 }
 .post-body .forum-content-locked:focus-visible {
   outline: 2px solid var(--accent);
@@ -1044,7 +1085,7 @@ html.theme-dark {
   color: var(--text-secondary);
 }
 .post-body {
-  font-size: 15px;
+  font-size: calc(15px * var(--forum-font-scale, 1));
   line-height: 1.85;
   overflow-wrap: anywhere;
 }
@@ -1197,7 +1238,7 @@ html.theme-dark {
   color: var(--text-secondary);
 }
 .reply-content > header strong {
-  font-size: 14px;
+  font-size: 1rem;
   color: var(--text-primary);
 }
 .reply-footer {
@@ -1213,6 +1254,10 @@ html.theme-dark {
   margin-left: auto;
 }
 .report-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
   color: var(--accent-text-fill-color-primary);
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -1221,6 +1266,11 @@ html.theme-dark {
 }
 .report-link:hover {
   color: var(--accent);
+}
+.report-link:focus-visible {
+  outline: 2px solid var(--accent-text-fill-color-primary);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 .profile-username {
   display: flex;
@@ -1315,7 +1365,7 @@ html.theme-dark {
   font-size: 12px;
 }
 .nested-reply .post-body {
-  font-size: 14px;
+  font-size: 1rem;
 }
 .nested-reply .post-body p:last-child {
   margin-bottom: 0;
@@ -1873,6 +1923,25 @@ html.theme-dark {
 .theme-dark .ce-inline-tool {
   color: var(--text-primary);
 }
+.theme-dark .ce-toolbar__plus,
+.theme-dark .ce-toolbar__settings-btn {
+  background: #2c2c2c;
+  border-color: #444;
+}
+.theme-dark .ce-block--selected .ce-block__content {
+  background: #2c2c2c;
+}
+.theme-dark .ce-popover .cdx-search-field {
+  background: #202020;
+  border-color: #444;
+}
+.theme-dark .ce-popover .cdx-search-field__input {
+  color: var(--text-primary);
+}
+.theme-dark .ce-popover .cdx-search-field__input::placeholder,
+.theme-dark .ce-popover .cdx-search-field__icon svg {
+  color: var(--text-secondary);
+}
 .theme-dark .ce-popover-item:hover,
 .theme-dark .ce-toolbar__plus:hover,
 .theme-dark .ce-toolbar__settings-btn:hover {
@@ -1991,7 +2060,7 @@ html.theme-dark {
     gap: 12px;
     padding: 18px 4px;
   }
-  .post-list-item > .win-person-picture {
+  .post-list-item > .user-avatar-link {
     display: none;
   }
   .post-list-stats {
@@ -2338,6 +2407,11 @@ html.theme-dark {
 .favorite-post {
   padding: 0;
   cursor: pointer;
+}
+.favorite-post > .post-list-item:focus-visible {
+  outline: 2px solid var(--accent-text-fill-color-primary);
+  outline-offset: -2px;
+  border-radius: 8px;
 }
 .favorite-post > .row-actions {
   justify-content: flex-end;

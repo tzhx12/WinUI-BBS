@@ -142,6 +142,10 @@ async function update() {
       return
     }
     const target = join(root, 'releases', latest.version)
+    const previousTarget = await readlink(join(root, 'current')).catch(() => '')
+    if (previousTarget !== target) {
+      await rm(target, { recursive: true, force: true })
+    }
     await mkdir(target, { recursive: true })
     archive = join(root, 'releases', `download-${latest.version}.tar.gz`)
     await state('installing', '正在下载并安装依赖', latest.version)
@@ -157,11 +161,22 @@ async function update() {
       latest.assetUrl,
     ])
     validateArchive((await command('tar', ['-tzf', archive])).stdout)
-    // Releases are built by this repository; reject symlinks and hardlinks before extraction.
+    // Releases are built by this repository; reject non-regular entries, links, and setuid/setgid modes.
     const listing = (await command('tar', ['-tvzf', archive])).stdout
-    if (listing.split('\n').some((line) => /^[lh]/.test(line)))
-      throw new Error('Archive contains links')
-    await command('tar', ['-xzf', archive, '--no-same-owner', '-C', target])
+    if (
+      listing
+        .split('\n')
+        .some((line) => line && (/^[^-d]/.test(line) || /^.{1,9}[sS]/.test(line)))
+    )
+      throw new Error('Archive contains unsafe entries')
+    await command('tar', [
+      '-xzf',
+      archive,
+      '--no-same-owner',
+      '--no-same-permissions',
+      '-C',
+      target,
+    ])
     await chmod(target, 0o755)
     const manifest = JSON.parse(
       await readFile(join(target, 'package.json'), 'utf8'),

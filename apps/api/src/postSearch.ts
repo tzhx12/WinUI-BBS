@@ -1,3 +1,4 @@
+import { contentLimits } from './settings.js'
 import { inTransaction } from './db.js'
 import { visibleBody } from './lockedContent.js'
 
@@ -16,14 +17,17 @@ type SearchPost = {
   search_cursor_created_at: string
 }
 
-export async function searchPosts(
+async function scanMatchingPosts(
   readerLevel: number,
   category: string | undefined,
   keyword: string,
   sort: 'latest' | 'popular',
+  maxMatches: number,
+  batchSize = 60,
+  maxBatches = 20,
 ) {
-  const limit = 60
   const needle = keyword.toLocaleLowerCase()
+  const escaped = keyword.replace(/[\\%_]/g, '\\$&')
   const posts: Omit<SearchPost, 'search_cursor_created_at'>[] = []
   const replies = 'p.reply_count'
   const keys = `p.is_pinned, ${sort === 'popular' ? `${replies}, ` : ''}p.created_at, p.id`
@@ -33,8 +37,8 @@ export async function searchPosts(
   return inTransaction(async (client) => {
     // All batches must see the same ordering while posts and reply counts change.
     await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-    while (posts.length < limit) {
-      const values: unknown[] = [readerLevel, category ?? null, keyword]
+    for (let batch = 0; batch < maxBatches && posts.length < maxMatches; batch++) {
+      const values: unknown[] = [readerLevel, category ?? null, escaped]
       let after = ''
       if (cursor) {
         values.push(cursor.is_pinned)
@@ -49,9 +53,9 @@ export async function searchPosts(
        WHERE p.status = 'published' AND p.deleted_at IS NULL AND p.minimum_reader_level <= $1
          AND c.minimum_reader_level <= $1
          AND ($2::bigint IS NULL OR c.id = $2)
-         AND (p.title ILIKE '%' || $3 || '%' OR p.body::text ILIKE '%' || $3 || '%')
+         AND p.search_text ILIKE '%' || $3 || '%' ESCAPE '\\'
          ${after}
-       ORDER BY ${order} LIMIT ${limit}`,
+       ORDER BY ${order} LIMIT ${batchSize}`,
         values,
       )
       for (const row of result.rows) {
@@ -59,12 +63,46 @@ export async function searchPosts(
         post.body = visibleBody(post.body)
         if (`${post.title} ${JSON.stringify(post.body)}`.toLocaleLowerCase().includes(needle)) {
           posts.push(post)
-          if (posts.length === limit) break
+          if (posts.length === maxMatches) break
         }
       }
-      if (result.rows.length < limit) break
+      if (result.rows.length < batchSize) break
       cursor = result.rows.at(-1)
     }
     return posts
   })
+}
+
+export async function searchPosts(
+  readerLevel: number,
+  category: string | undefined,
+  keyword: string,
+  sort: 'latest' | 'popular',
+) {
+  return scanMatchingPosts(readerLevel, category, keyword, sort, 60, 60, 20)
+}
+
+export async function searchPostsPage(
+  readerLevel: number,
+  category: string | undefined,
+  keyword: string,
+  sort: 'latest' | 'popular',
+  requestedPage: number,
+) {
+  const [limits, matches] = await Promise.all([
+    contentLimits(),
+    scanMatchingPosts(readerLevel, category, keyword, sort, 1000, 100, 20),
+  ])
+  const pageSize = limits.postsPerPage
+  const total = matches.length
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const page = Math.min(Math.max(1, requestedPage), totalPages)
+  const start = (page - 1) * pageSize
+  return {
+    posts: matches.slice(start, start + pageSize),
+    page,
+    pageSize,
+    total,
+    totalPages,
+  }
 }

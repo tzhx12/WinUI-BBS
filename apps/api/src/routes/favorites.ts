@@ -11,7 +11,14 @@ const folderSchema = z.object({
   isPublic: z.boolean().default(false),
   isDefault: z.boolean().optional(),
 })
-const id = z.string().regex(/^\d+$/)
+const folderPatchSchema = z
+  .object({
+    name: z.string().trim().min(1).max(64).optional(),
+    isPublic: z.boolean().optional(),
+    isDefault: z.boolean().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0)
+const id = z.string().regex(/^\d{1,18}$/)
 const postColumns = `p.id,p.title,p.body,p.minimum_reader_level,p.is_pinned,p.view_count,p.created_at,p.status,
  c.id AS category_id,c.slug AS category_slug,c.name AS category_name,c.accent_color AS category_color,
  u.uid AS author_uid,u.username,u.display_name,u.avatar_url,u.experience,u.level_offset,
@@ -74,13 +81,15 @@ export async function registerFavoriteRoutes(app: FastifyInstance) {
     return reply.code(201).send(folder)
   })
   app.patch('/api/me/favorite-folders/:id', { preHandler: authenticate }, async (request, reply) => {
-    const parsed = folderSchema.safeParse(request.body)
+    const idParsed = id.safeParse((request.params as { id: string }).id)
+    if (!idParsed.success) return reply.code(400).send({ error: '收藏夹编号无效' })
+    const parsed = folderPatchSchema.safeParse(request.body)
     if (!parsed.success) return reply.code(400).send({ error: '收藏夹名称需为 1–64 字' })
     try {
       return await inTransaction(async (client) => {
         await client.query('SELECT uid FROM users WHERE uid=$1 FOR UPDATE', [request.user.uid])
         const folder = await client.query('SELECT id FROM favorite_folders WHERE id=$1 AND user_uid=$2', [
-          (request.params as { id: string }).id,
+          idParsed.data,
           request.user.uid,
         ])
         if (!folder.rowCount) throw mediaError('收藏夹不存在', 404)
@@ -91,12 +100,12 @@ export async function registerFavoriteRoutes(app: FastifyInstance) {
           )
         return (
           await client.query(
-            'UPDATE favorite_folders SET name=$3,is_public=$4,is_default=COALESCE($5,is_default) WHERE id=$1 AND user_uid=$2 RETURNING *',
+            'UPDATE favorite_folders SET name=COALESCE($3,name),is_public=COALESCE($4,is_public),is_default=COALESCE($5,is_default) WHERE id=$1 AND user_uid=$2 RETURNING *',
             [
-              (request.params as { id: string }).id,
+              idParsed.data,
               request.user.uid,
-              parsed.data.name,
-              parsed.data.isPublic,
+              parsed.data.name ?? null,
+              parsed.data.isPublic ?? null,
               parsed.data.isDefault ?? null,
             ],
           )
@@ -109,21 +118,25 @@ export async function registerFavoriteRoutes(app: FastifyInstance) {
     }
   })
   app.delete('/api/me/favorite-folders/:id', { preHandler: authenticate }, async (request, reply) => {
+    const idParsed = id.safeParse((request.params as { id: string }).id)
+    if (!idParsed.success) return reply.code(400).send({ error: '收藏夹编号无效' })
     const result = await query('DELETE FROM favorite_folders WHERE id=$1 AND user_uid=$2 RETURNING id', [
-      (request.params as { id: string }).id,
+      idParsed.data,
       request.user.uid,
     ])
     if (!result.rowCount) return reply.code(404).send({ error: '收藏夹不存在' })
     return { deleted: true }
   })
   app.get('/api/favorite-folders/:id', async (request, reply) => {
+    const idParsed = id.safeParse((request.params as { id: string }).id)
+    if (!idParsed.success) return reply.code(400).send({ error: '收藏夹编号无效' })
     const parsed = z.object({ page: z.coerce.number().int().min(1).max(2147483647).optional() }).safeParse(request.query)
     if (!parsed.success) return reply.code(400).send({ error: '收藏夹页码无效' })
     const uid = await viewer(request, reply)
     if (reply.sent) return
     const folder = (
       await query('SELECT * FROM favorite_folders WHERE id=$1 AND (user_uid=$2 OR is_public)', [
-        (request.params as { id: string }).id,
+        idParsed.data,
         uid,
       ])
     ).rows[0]
@@ -156,7 +169,9 @@ export async function registerFavoriteRoutes(app: FastifyInstance) {
     '/api/me/favorite-folders/:id/posts/:postId',
     { preHandler: authenticate },
     async (request, reply) => {
-      const params = request.params as { id: string; postId: string }
+      const paramsParsed = z.object({ id, postId: z.uuid() }).safeParse(request.params)
+      if (!paramsParsed.success) return reply.code(400).send({ error: '收藏夹或帖子编号无效' })
+      const params = paramsParsed.data
       const result = await query(
         `INSERT INTO favorites(folder_id,post_id)
       SELECT f.id,p.id FROM favorite_folders f CROSS JOIN posts p JOIN categories c ON c.id=p.category_id
@@ -177,8 +192,10 @@ export async function registerFavoriteRoutes(app: FastifyInstance) {
   app.delete(
     '/api/me/favorite-folders/:id/posts/:postId',
     { preHandler: authenticate },
-    async (request) => {
-      const params = request.params as { id: string; postId: string }
+    async (request, reply) => {
+      const paramsParsed = z.object({ id, postId: z.uuid() }).safeParse(request.params)
+      if (!paramsParsed.success) return reply.code(400).send({ error: '收藏夹或帖子编号无效' })
+      const params = paramsParsed.data
       await query(
         'DELETE FROM favorites v USING favorite_folders f WHERE v.folder_id=f.id AND f.id=$1 AND f.user_uid=$2 AND v.post_id=$3',
         [params.id, request.user.uid, params.postId],
@@ -190,9 +207,11 @@ export async function registerFavoriteRoutes(app: FastifyInstance) {
     '/api/me/favorite-folders/:id/posts/:postId',
     { preHandler: authenticate },
     async (request, reply) => {
+      const paramsParsed = z.object({ id, postId: z.uuid() }).safeParse(request.params)
+      if (!paramsParsed.success) return reply.code(400).send({ error: '收藏夹或帖子编号无效' })
       const parsed = z.object({ targetFolderId: id }).safeParse(request.body)
       if (!parsed.success) return reply.code(400).send({ error: '请选择目标收藏夹' })
-      const params = request.params as { id: string; postId: string }
+      const params = paramsParsed.data
       await inTransaction(async (client) => {
         const folders = await client.query(
           'SELECT id FROM favorite_folders WHERE id=ANY($1::bigint[]) AND user_uid=$2 FOR UPDATE',
@@ -219,13 +238,15 @@ export async function registerFavoriteRoutes(app: FastifyInstance) {
     },
   )
   app.get('/api/users/:id', async (request, reply) => {
+    const idParsed = id.safeParse((request.params as { id: string }).id)
+    if (!idParsed.success) return reply.code(400).send({ error: '用户编号无效' })
     const parsed = z
       .object({ page: z.coerce.number().int().min(1).max(2147483647).optional() })
       .safeParse(request.query)
     if (!parsed.success) return reply.code(400).send({ error: '帖子页码无效' })
     const uid = await viewer(request, reply)
     if (reply.sent) return
-    const target = (request.params as { id: string }).id
+    const target = idParsed.data
     const user = (
       await query(
         `SELECT uid,uuid,username,display_name,avatar_url,created_at,experience,level_offset,

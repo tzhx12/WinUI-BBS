@@ -150,21 +150,27 @@ export async function registerAuthRoutes(app: FastifyInstance) {
         .object({ password: z.string().min(1).max(128), code: z.string().regex(/^\d{6}$/) })
         .safeParse(request.body)
       if (!parsed.success) return reply.code(400).send({ error: '请填写当前密码和 6 位验证码' })
+      const current = (
+        await query<{ password_hash: string; totp_secret: string | null }>(
+          'SELECT password_hash,totp_secret FROM users WHERE uid=$1 AND session_version=$2 AND status=$3',
+          [request.user.uid, request.user.sessionVersion ?? 0, 'active'],
+        )
+      ).rows[0]
+      if (!current?.totp_secret) return reply.code(400).send({ error: '两步验证尚未启用' })
+      if (!(await bcrypt.compare(parsed.data.password, current.password_hash)))
+        return reply.code(400).send({ error: '当前密码不正确' })
       const disabled = await inTransaction(async (client) => {
-        const current = await client.query<{
+        const locked = await client.query<{
           uuid: string
-          password_hash: string
           totp_secret: string | null
           totp_last_counter: string
         }>(
-          `SELECT uuid,password_hash,totp_secret,totp_last_counter FROM users
-         WHERE uid=$1 AND session_version=$2 AND status='active' FOR UPDATE`,
-          [request.user.uid, request.user.sessionVersion ?? 0],
+          `SELECT uuid,totp_secret,totp_last_counter FROM users
+         WHERE uid=$1 AND password_hash=$2 AND session_version=$3 AND status='active' FOR UPDATE`,
+          [request.user.uid, current.password_hash, request.user.sessionVersion ?? 0],
         )
-        const user = current.rows[0]
+        const user = locked.rows[0]
         if (!user?.totp_secret) return { error: '两步验证尚未启用' }
-        if (!(await bcrypt.compare(parsed.data.password, user.password_hash)))
-          return { error: '当前密码不正确' }
         const counter = matchingTotpCounter(
           decryptSecret(user.totp_secret),
           parsed.data.code,
@@ -257,6 +263,9 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       await verifyTurnstile(request, parsed.data.turnstileToken, 'register')
       const { email, displayName, password } = parsed.data
       const username = parsed.data.username.toLowerCase()
+      const precheck = await readSettings(['registration_enabled'])
+      if (!precheck.registration_enabled)
+        return reply.code(403).send({ error: '站点暂未开放注册' })
       const passwordHash = await bcrypt.hash(password, 12)
 
       try {

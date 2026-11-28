@@ -8,6 +8,7 @@ export function useResource<T>(fetcher: () => Promise<T>, initial: T) {
   const error = ref('')
   const site = useSite()
   let requestVersion = 0
+  let activeRuns = 0
 
   async function reload() {
     const version = ++requestVersion
@@ -24,6 +25,7 @@ export function useResource<T>(fetcher: () => Promise<T>, initial: T) {
   }
 
   async function run(action: () => Promise<unknown>, message?: string) {
+    activeRuns++
     saving.value = true
     error.value = ''
     try {
@@ -34,7 +36,8 @@ export function useResource<T>(fetcher: () => Promise<T>, initial: T) {
       error.value = cause instanceof Error ? cause.message : '操作失败'
       return false
     } finally {
-      saving.value = false
+      activeRuns--
+      saving.value = activeRuns > 0
     }
   }
 

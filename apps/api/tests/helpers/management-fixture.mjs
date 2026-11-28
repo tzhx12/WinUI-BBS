@@ -16,120 +16,142 @@ export async function createManagementFixture({
 } = {}) {
   const schema = `forum_permissions_${randomUUID().replaceAll("-", "")}`;
   const control = new Pool({ connectionString: process.env.DATABASE_URL });
+  let app;
+  let pool;
+  let fixtureRoot;
+  async function dropSchema() {
+    await control.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});
+    await control.end().catch(() => {});
+  }
   await control.query(`CREATE SCHEMA ${schema}`);
-  const connection = new URL(process.env.DATABASE_URL);
-  connection.searchParams.set("options", `-c search_path=${schema},public`);
-  process.env.DATABASE_URL = connection.toString();
-  const { pool, query, runMigrations } = await import("../../src/db.ts");
-  await runMigrations();
-  const app = Fastify();
-  const fixtureRoot = await mkdtemp(join(tmpdir(), "forum-permissions-"));
-  const uploadRoot = join(fixtureRoot, "uploads");
-  await mkdir(uploadRoot);
-  await app.register(jwt, { secret: randomUUID() });
-  await app.register(multipart);
-  await app.register(fastifyStatic, { root: uploadRoot, prefix: "/uploads/" });
-  if (serve)
-    app.post("/__fixture/shutdown", async () => {
-      setTimeout(close, 100);
-      return { closing: true };
-    });
-  for (const [module, fn] of [
-    ["setup", "registerSetupRoutes"],
-    ["auth", "registerAuthRoutes"],
-    ["forum", "registerForumRoutes"],
-    ["admin", "registerAdminRoutes"],
-    ["invitations", "registerInvitationRoutes"],
-    ["reviews", "registerReviewRoutes"],
-    ["notifications", "registerNotificationRoutes"],
-    ["reports", "registerReportRoutes"],
-    ["email", "registerEmailRoutes"],
-    ["favorites", "registerFavoriteRoutes"],
-    ["updates", "registerUpdateRoutes"],
-  ])
+  try {
+    const connection = new URL(process.env.DATABASE_URL);
+    connection.searchParams.set("options", `-c search_path=${schema},public`);
+    process.env.DATABASE_URL = connection.toString();
+    const db = await import("../../src/db.ts");
+    pool = db.pool;
+    const { query, runMigrations } = db;
+    await runMigrations();
+    app = Fastify();
+    fixtureRoot = await mkdtemp(join(tmpdir(), "forum-permissions-"));
+    const uploadRoot = join(fixtureRoot, "uploads");
+    await mkdir(uploadRoot);
+    await app.register(jwt, { secret: randomUUID() });
+    await app.register(multipart);
+    await app.register(fastifyStatic, { root: uploadRoot, prefix: "/uploads/" });
+    if (serve)
+      app.post("/__fixture/shutdown", async () => {
+        setTimeout(close, 100);
+        return { closing: true };
+      });
+    for (const [module, fn] of [
+      ["setup", "registerSetupRoutes"],
+      ["auth", "registerAuthRoutes"],
+      ["forum", "registerForumRoutes"],
+      ["admin", "registerAdminRoutes"],
+      ["invitations", "registerInvitationRoutes"],
+      ["reviews", "registerReviewRoutes"],
+      ["notifications", "registerNotificationRoutes"],
+      ["reports", "registerReportRoutes"],
+      ["email", "registerEmailRoutes"],
+      ["favorites", "registerFavoriteRoutes"],
+      ["updates", "registerUpdateRoutes"],
+    ])
+      await (
+        await import(`../../src/routes/${module}.ts`)
+      )[fn](app, ...(["forum", "admin"].includes(module) ? [uploadRoot] : []));
     await (
-      await import(`../../src/routes/${module}.ts`)
-    )[fn](app, ...(["forum", "admin"].includes(module) ? [uploadRoot] : []));
-  await (
-    await import("../../src/routes/media.ts")
-  ).registerMediaRoutes(app, uploadRoot);
-  if (configure) await configure(app);
-  const setupToken = (await query("SELECT setup_token FROM installation_state"))
-    .rows[0].setup_token;
-  const password = randomUUID();
-  const request = (method, url, payload, user) =>
-    app.inject({
-      method,
-      url,
-      payload,
-      headers: {
-        ...(user ? { authorization: `Bearer ${user.token}` } : {}),
-        ...(url === "/api/setup/initialize"
-          ? { "x-setup-token": setupToken }
-          : {}),
-      },
-    });
-  const ownerResponse = await request("POST", "/api/setup/initialize", {
-    username: "permissions_owner",
-    displayName: "权限验收管理员",
-    email: "owner@example.test",
-    password,
-  });
-  assert.equal(ownerResponse.statusCode, 201, ownerResponse.body);
-  const owner = ownerResponse.json();
-  const { managementPermissions, basicUserPermissions } =
-    await import("../../src/permissions.ts");
-  const managers = [];
-  for (const [index, permission] of managementPermissions.entries()) {
-    const groupResponse = await request(
-      "POST",
-      "/api/admin/groups",
-      {
-        name: `单权限管理组 ${permission}`,
-        groupType: "management",
-        permissions: [...basicUserPermissions, permission],
-      },
-      owner,
-    );
-    assert.equal(groupResponse.statusCode, 201, groupResponse.body);
-    const username = `permission_manager_${index}`;
-    const response = await request("POST", "/api/auth/register", {
-      username,
-      displayName: `${permission} 管理员`,
-      email: `${username}@example.test`,
+      await import("../../src/routes/media.ts")
+    ).registerMediaRoutes(app, uploadRoot);
+    if (configure) await configure(app);
+    const setupToken = (await query("SELECT setup_token FROM installation_state"))
+      .rows[0].setup_token;
+    const password = randomUUID();
+    const request = (method, url, payload, user) =>
+      app.inject({
+        method,
+        url,
+        payload,
+        headers: {
+          ...(user ? { authorization: `Bearer ${user.token}` } : {}),
+          ...(url === "/api/setup/initialize"
+            ? { "x-setup-token": setupToken }
+            : {}),
+        },
+      });
+    const ownerResponse = await request("POST", "/api/setup/initialize", {
+      username: "permissions_owner",
+      displayName: "权限验收管理员",
+      email: "owner@example.test",
       password,
     });
-    assert.equal(response.statusCode, 201, response.body);
-    const manager = response.json();
-    const group = groupResponse.json();
-    const membership = await request(
-      "POST",
-      `/api/admin/groups/${group.id}/memberships`,
-      { userUid: manager.user.uid },
+    assert.equal(ownerResponse.statusCode, 201, ownerResponse.body);
+    const owner = ownerResponse.json();
+    const { managementPermissions, basicUserPermissions } =
+      await import("../../src/permissions.ts");
+    const managers = [];
+    for (const [index, permission] of managementPermissions.entries()) {
+      const groupResponse = await request(
+        "POST",
+        "/api/admin/groups",
+        {
+          name: `单权限管理组 ${permission}`,
+          groupType: "management",
+          permissions: [...basicUserPermissions, permission],
+        },
+        owner,
+      );
+      assert.equal(groupResponse.statusCode, 201, groupResponse.body);
+      const username = `permission_manager_${index}`;
+      const response = await request("POST", "/api/auth/register", {
+        username,
+        displayName: `${permission} 管理员`,
+        email: `${username}@example.test`,
+        password,
+      });
+      assert.equal(response.statusCode, 201, response.body);
+      const manager = response.json();
+      const group = groupResponse.json();
+      const membership = await request(
+        "POST",
+        `/api/admin/groups/${group.id}/memberships`,
+        { userUid: manager.user.uid },
+        owner,
+      );
+      assert.equal(membership.statusCode, 201, membership.body);
+      managers.push({ ...manager, permission, groupId: group.id });
+    }
+    async function close() {
+      try {
+        await app?.close();
+      } finally {
+        try {
+          await pool?.end();
+        } finally {
+          await dropSchema();
+          if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true });
+        }
+      }
+    }
+    return {
+      schema,
+      app,
       owner,
-    );
-    assert.equal(membership.statusCode, 201, membership.body);
-    managers.push({ ...manager, permission, groupId: group.id });
+      managers,
+      password,
+      uploadRoot,
+      query,
+      pool,
+      request,
+      close,
+    };
+  } catch (error) {
+    await app?.close().catch(() => {});
+    await pool?.end().catch(() => {});
+    await dropSchema();
+    if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true }).catch(() => {});
+    throw error;
   }
-  async function close() {
-    await app.close();
-    await pool.end();
-    await control.query(`DROP SCHEMA ${schema} CASCADE`);
-    await control.end();
-    await rm(fixtureRoot, { recursive: true, force: true });
-  }
-  return {
-    schema,
-    app,
-    owner,
-    managers,
-    password,
-    uploadRoot,
-    query,
-    pool,
-    request,
-    close,
-  };
 }
 
 export const adminPages = [

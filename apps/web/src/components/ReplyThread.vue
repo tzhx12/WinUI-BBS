@@ -50,12 +50,39 @@ watch(
     if (!replyId) return
     if (childPage && childPage > 1) await loadPage(childPage)
     await nextTick()
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
     document
-      .querySelector<HTMLElement>(`[data-reply-id="${replyId}"]`)
-      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      .querySelector<HTMLElement>(`[data-reply-id="${CSS.escape(replyId)}"]`)
+      ?.scrollIntoView({ behavior, block: 'center' })
   },
   { immediate: true },
 )
+function jumpByKeyboard(event: KeyboardEvent) {
+  if (!(event.target instanceof HTMLInputElement)) return
+  event.preventDefault()
+  const value = Number(event.target.value)
+  if (!loading.value && Number.isInteger(value) && value >= 1 && value <= children.value.totalPages)
+    void loadPage(value)
+}
+function restoreTarget(value: Record<string, unknown>) {
+  if (typeof value.replyToId === 'string' && value.replyToId) {
+    target.value = {
+      id: value.replyToId,
+      author_uid: '',
+      display_name: typeof value.replyToName === 'string' ? value.replyToName : '',
+      avatar_url: null,
+      body: { blocks: [] },
+      created_at: '',
+      floor_number: props.entry.floor_number,
+      child_number: null,
+      parent_reply_id: props.entry.id,
+      deleted_at: null,
+      deletion_source: null,
+      reply_to_uid: null,
+      reply_to_name: null,
+    }
+  }
+}
 async function loadPage(page: number) {
   loading.value = true
   error.value = ''
@@ -78,6 +105,7 @@ function respond(entry: ReplyEntry) {
   error.value = ''
 }
 async function send() {
+  if (busy.value) return
   busy.value = true
   error.value = ''
   try {
@@ -89,15 +117,19 @@ async function send() {
         ...(target.value?.id ? { replyToId: target.value.id } : {}),
       }),
     })
-    await editor.value!.clearDraft()
+  } catch (cause) {
+    error.value = (cause as Error).message
+    busy.value = false
+    return
+  }
+  try {
+    await editor.value?.clearDraft().catch(() => {})
     composerOpen.value = false
     version.value++
     emit('changed', 1)
     await loadPage(Math.ceil((children.value.total + 1) / 5))
-    await site.refreshUser()
+    void site.refreshUser().catch(() => {})
     site.notify('回复已发送')
-  } catch (cause) {
-    error.value = (cause as Error).message
   } finally {
     busy.value = false
   }
@@ -152,7 +184,7 @@ async function childDeleted(result: { removedCount: number }) {
           />
         </div>
         <ReportLink
-          v-if="!readOnly"
+          v-if="!readOnly && !entry.deleted_at"
           target-type="reply"
           :post-id="postId"
           :reply-id="entry.id"
@@ -241,6 +273,7 @@ async function childDeleted(result: { removedCount: number }) {
             :SmallChange="1"
             :SpinButtonPlacementMode="'Hidden'"
             :AutomationProperties.Name="`第${entry.floor_number}楼跳转页码`"
+            @keydown.enter.capture="jumpByKeyboard"
           /><WinButton
             label="跳转"
             :disabled="loading || !Number.isInteger(jump) || jump < 1 || jump > children.totalPages"
@@ -261,6 +294,7 @@ async function childDeleted(result: { removedCount: number }) {
             kind="reply"
             :draft-key="`nested:${site.user.value!.uid}:${entry.id}`"
             :metadata="metadata"
+            @restored="restoreTarget"
           />
         </div>
         <div class="form-actions">

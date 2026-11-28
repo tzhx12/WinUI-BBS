@@ -35,7 +35,8 @@ function openPreview(index: number, event: Event) {
     },
   })
   void nextTick(() => {
-    const overlay = document.querySelector<HTMLElement>('.hevue-imgpreview-wrap')!
+    const overlay = document.querySelector<HTMLElement>('.hevue-imgpreview-wrap')
+    if (!overlay) return
     overlay.setAttribute('role', 'dialog')
     overlay.setAttribute('aria-modal', 'true')
     overlay.setAttribute('aria-label', '图片预览')
@@ -132,7 +133,11 @@ function revealSpoiler(event: MouseEvent | KeyboardEvent) {
       <p
         v-else-if="block.type === 'spoiler'"
         class="block-spoiler"
+        role="button"
+        tabindex="0"
         @click.stop="($event.currentTarget as HTMLElement).classList.toggle('is-revealed')"
+        @keydown.enter.stop.prevent="($event.currentTarget as HTMLElement).classList.toggle('is-revealed')"
+        @keydown.space.stop.prevent="($event.currentTarget as HTMLElement).classList.toggle('is-revealed')"
       >
         {{ block.data.text }}
       </p>

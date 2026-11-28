@@ -43,11 +43,11 @@ const {
         `/api/me/notifications?kind=reply&page=${replyPage.value}`,
         { token: site.token.value },
       )
-      await site.refreshUnread()
+      void site.refreshUnread().catch(() => {})
       return { ...result, hasMore: false }
     }
     const result = await api<SiteNotification[]>('/api/me/notifications', { token: site.token.value })
-    await site.refreshUnread()
+    void site.refreshUnread().catch(() => {})
     return { notices: result, page: 1, totalPages: 1, hasMore: result.length === 50 }
   },
   { notices: [] as SiteNotification[], page: 1, totalPages: 1, hasMore: false },
@@ -63,6 +63,7 @@ onBeforeUnmount(() => {
   blockRequest++
 })
 watch([site.token, section], () => {
+  error.value = ''
   void reload()
   if (section.value === 'blocks') void loadBlocks(1)
   else blockRequest++
@@ -134,7 +135,7 @@ async function readAll() {
     await reload()
 }
 async function openPost(notice: SiteNotification) {
-  await markRead(notice)
+  if (!notice.read_at) await markRead(notice)
   if (notice.post_id && notice.category_slug)
     await router.push({
       path: postPath({
@@ -229,7 +230,7 @@ function changeReplyPage(page: number) {
                 <span class="secondary-text">{{ notice.sender_name || '社区管理' }}</span>
                 <div class="row-actions">
                   <WinButton
-                    v-if="notice.post_id"
+                    v-if="notice.post_id && notice.category_slug"
                     :label="notice.reply_id ? '查看回复' : '查看帖子'"
                     icon="eye"
                     subtle
@@ -267,7 +268,7 @@ function changeReplyPage(page: number) {
                   label="查看回复"
                   icon="eye"
                   subtle
-                  :disabled="!notice.post_id || !notice.reply_id"
+                  :disabled="!notice.post_id || !notice.category_slug || !notice.reply_id"
                   @click="openPost(notice)"
                 />
               </div>
@@ -302,7 +303,7 @@ function changeReplyPage(page: number) {
                 @click="addBlock"
               />
             </div>
-            <ResourceState :loading="blockLoading" :error="blockError" />
+            <ResourceState :loading="blockLoading" :error="blockError || error" />
             <p class="secondary-text">{{ blockTotal }} 个屏蔽记录</p>
             <article v-for="block in blocks" :key="block.uid" class="surface-card notification-block-row">
               <div>

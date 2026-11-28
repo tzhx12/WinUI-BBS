@@ -181,7 +181,7 @@ async function install() {
   min-width: 0;
 }
 .error-text {
-  color: var(--error-color, #c42b1c);
+  color: var(--SystemFillColorCriticalBrush, #c42b1c);
 }
 @media (max-width: 480px) {
   .update-heading {

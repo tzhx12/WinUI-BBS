@@ -3,7 +3,7 @@ import nodemailer from 'nodemailer'
 import { ImapFlow } from 'imapflow'
 import { z } from 'zod'
 import type { PoolClient } from 'pg'
-import { inTransaction } from './db.js'
+import { inTransaction, query } from './db.js'
 import { readSettings } from './settings.js'
 import { currentVersion } from './version.js'
 import { decryptSecret, secretHash as challengeHash } from './accountSecrets.js'
@@ -122,7 +122,7 @@ export async function issueEmailChallenge(
   const security = await emailSecurity()
   const config = await readMailTransport()
   if (!config.enabled) throw mailError('站点尚未配置发信服务', 503)
-  return inTransaction(async (client) => {
+  const prepared = await inTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`email:${email}`])
     const rate = await client.query<{ retry: number }>(
       `SELECT GREATEST(0, CEIL(EXTRACT(EPOCH FROM MAX(sent_at)+$2*INTERVAL '1 second'-NOW())))::int AS retry
@@ -156,25 +156,40 @@ export async function issueEmailChallenge(
       'UPDATE email_challenges SET consumed_at=NOW() WHERE email=$1 AND purpose=$2 AND consumed_at IS NULL',
       [email, purpose],
     )
-    await client.query(
+    const challenge = await client.query<{ id: string }>(
       `INSERT INTO email_challenges(email,purpose,secret_hash,user_uid,expires_at)
-       VALUES($1,$2,$3,$4,NOW()+$5*INTERVAL '1 minute')`,
+       VALUES($1,$2,$3,$4,NOW()+$5*INTERVAL '1 minute') RETURNING id`,
       [email, purpose, challengeHash(secret), uid ?? null, minutes],
     )
-    await sendEmail(
-      email,
-      `${site.site_title} · ${purpose === 'password_reset' ? '找回密码' : purpose === 'registration' ? '注册验证码' : '修改密码验证码'}`,
-      body,
-      config,
-    )
-    await client.query(
-      "UPDATE email_challenges SET expires_at=clock_timestamp()+$3*INTERVAL '1 minute' WHERE email=$1 AND purpose=$2 AND consumed_at IS NULL",
-      [email, purpose, minutes],
-    )
-    await client.query(
-      'INSERT INTO email_deliveries(email,purpose,sent_at) VALUES($1,$2,clock_timestamp())',
+    const delivery = await client.query<{ id: string }>(
+      'INSERT INTO email_deliveries(email,purpose,sent_at) VALUES($1,$2,clock_timestamp()) RETURNING id',
       [email, purpose],
     )
-    return { sent: true, expiresInMinutes: minutes, retryAfterSeconds: security.resendSeconds }
+    return {
+      challengeId: challenge.rows[0]!.id,
+      deliveryId: delivery.rows[0]!.id,
+      subject: `${site.site_title} · ${purpose === 'password_reset' ? '找回密码' : purpose === 'registration' ? '注册验证码' : '修改密码验证码'}`,
+      body,
+      minutes,
+    }
   })
+  try {
+    await sendEmail(email, prepared.subject, prepared.body, config)
+  } catch (error) {
+    await Promise.all([
+      query('DELETE FROM email_deliveries WHERE id=$1', [prepared.deliveryId]).catch(() => {}),
+      query('UPDATE email_challenges SET consumed_at=NOW() WHERE id=$1 AND consumed_at IS NULL', [
+        prepared.challengeId,
+      ]).catch(() => {}),
+    ])
+    throw error
+  }
+  await Promise.all([
+    query("UPDATE email_challenges SET expires_at=clock_timestamp()+$2*INTERVAL '1 minute' WHERE id=$1", [
+      prepared.challengeId,
+      prepared.minutes,
+    ]),
+    query('UPDATE email_deliveries SET sent_at=clock_timestamp() WHERE id=$1', [prepared.deliveryId]),
+  ])
+  return { sent: true, expiresInMinutes: prepared.minutes, retryAfterSeconds: security.resendSeconds }
 }

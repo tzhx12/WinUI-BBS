@@ -230,7 +230,14 @@ async function move() {
           icon="favorite"
         />
         <section v-for="post in data.detail.posts" :key="post.id" class="surface-card favorite-post">
-          <PostListItem :item="post" @click="router.push(postPath(post))" />
+          <PostListItem
+            :item="post"
+            role="link"
+            tabindex="0"
+            @click="router.push(postPath(post))"
+            @keydown.enter.prevent="router.push(postPath(post))"
+            @keydown.space.prevent="router.push(postPath(post))"
+          />
           <div v-if="canEdit" class="row-actions">
             <WinButton
               label="移动到"

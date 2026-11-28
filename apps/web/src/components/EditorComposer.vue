@@ -261,31 +261,72 @@ const emojiError = ref('')
 const editorError = ref('')
 const uploadError = ref('')
 let destroyed = false
+let disposed = false
+let initTask: Promise<void> | null = null
+
+function revokeAssets() {
+  for (const asset of assets.values()) URL.revokeObjectURL(asset.url)
+  assets.clear()
+}
+
+function afterIdle() {
+  return new Promise<void>((resolve) => {
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(() => resolve(), { timeout: 100 })
+    } else {
+      setTimeout(resolve, 0)
+    }
+  })
+}
+
+async function disposeEditor() {
+  if (disposed) return
+  disposed = true
+  const instance = editor.value
+  editor.value = null
+  if (instance) {
+    try {
+      await instance.isReady
+      await afterIdle()
+      instance.destroy()
+    } catch {
+      /* Ignore teardown failures after unmount or failed initialization. */
+    }
+  }
+  revokeAssets()
+}
 
 onMounted(() => {
-  void initializeEditor()
+  initTask = initializeEditor()
 })
 
 async function initializeEditor() {
   void api<EmojiPack[]>('/api/emoji-packs', { token: props.token })
     .then((packs) => {
-      emojiPacks.value = packs
+      if (!destroyed) emojiPacks.value = packs
     })
     .catch(() => {
-      emojiError.value = '表情包暂不可用'
+      if (!destroyed) emojiError.value = '表情包暂不可用'
     })
   try {
-    const draft = await readDraft(props.draftKey)
+    const draft = await readDraft(props.draftKey).catch(() => undefined)
+    if (destroyed) return
     let initialData = props.initialData ?? { blocks: [] }
     if (draft) {
       for (const asset of draft.assets)
         assets.set(asset.id, { file: asset.file, name: asset.name, url: URL.createObjectURL(asset.file) })
+      if (destroyed) {
+        revokeAssets()
+        return
+      }
       initialData = structuredClone(draft.body)
-      for (const block of initialData.blocks)
+      for (const block of initialData.blocks) {
         if (block.type === 'image') {
-          const file = block.data.file as { url: string }
-          if (assets.has(file.url)) file.url = assets.get(file.url)!.url
+          const file = block.data?.file as { url?: unknown } | undefined
+          if (file && typeof file.url === 'string' && assets.has(file.url))
+            file.url = assets.get(file.url)!.url
         }
+      }
       emit('restored', draft.metadata)
       draftStatus.value = '已恢复此浏览器中的草稿'
     }
@@ -308,10 +349,13 @@ async function initializeEditor() {
       import('@editorjs/quote'),
       import('@editorjs/delimiter'),
     ])
-    if (destroyed) return
+    if (destroyed) {
+      revokeAssets()
+      return
+    }
     const EditorJSClass = editorModule.default
     initialData = inlineRemoteEmojiBlocks(initialData)
-    editor.value = new EditorJSClass({
+    const instance = new EditorJSClass({
       holder: holder.value!,
       data: initialData,
       onChange: scheduleDraft,
@@ -354,22 +398,21 @@ async function initializeEditor() {
         },
       },
     })
-    await editor.value.isReady
+    editor.value = instance
+    await instance.isReady
+    if (destroyed) return
     ready = true
-    if (destroyed) editor.value?.destroy()
-    else size.value = contentSize(await save())
+    size.value = contentSize(await save())
   } catch (cause) {
-    editorError.value = cause instanceof Error ? cause.message : '编辑器暂不可用'
+    if (!destroyed) editorError.value = cause instanceof Error ? cause.message : '编辑器暂不可用'
   }
 }
 
 onBeforeUnmount(() => {
   destroyed = true
   clearTimeout(timer)
-  void persistDraft().finally(() => {
-    editor.value?.destroy?.()
-    for (const asset of assets.values()) URL.revokeObjectURL(asset.url)
-  })
+  const flush = ready && !discarded ? persistDraft().catch(() => {}) : Promise.resolve()
+  void Promise.allSettled([initTask, flush]).then(() => disposeEditor())
 })
 
 watch(() => props.metadata, scheduleDraft, { deep: true })

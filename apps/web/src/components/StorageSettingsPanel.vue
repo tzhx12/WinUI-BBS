@@ -314,10 +314,10 @@ progress::-moz-progress-bar {
   background: var(--accent);
 }
 .storage-warning {
-  color: var(--system-fill-color-caution, #9d5d00);
+  color: var(--SystemFillColorCautionBrush, #9d5d00);
 }
 progress.storage-warning::-webkit-progress-value {
-  background: var(--system-fill-color-caution, #9d5d00);
+  background: var(--SystemFillColorCautionBrush, #9d5d00);
 }
 .storage-disks {
   margin-top: 24px;

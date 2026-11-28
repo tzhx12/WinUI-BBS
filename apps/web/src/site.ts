@@ -173,7 +173,7 @@ export function createSite() {
       if (token.value === currentToken) unreadCount.value = result.count
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 401) throw error
-      if (token.value === currentToken) unreadCount.value = 0
+      if (token.value === currentToken) signOut(false)
     }
   }
 

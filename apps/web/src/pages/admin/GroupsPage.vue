@@ -138,10 +138,16 @@ async function remove(group: Group) {
   )
     await reload()
 }
-async function loadMembers() {
-  members.value = await api<GroupMember[]>(`/api/admin/groups/${memberGroup.value!.id}/memberships`, {
+let membersRequestVersion = 0
+async function loadMembers(groupId = memberGroup.value?.id) {
+  if (!groupId) return
+  const version = ++membersRequestVersion
+  const list = await api<GroupMember[]>(`/api/admin/groups/${groupId}/memberships`, {
     token: site.token.value,
   })
+  if (version === membersRequestVersion && memberGroup.value?.id === groupId) {
+    members.value = list
+  }
 }
 async function showMembers(group: Group) {
   memberGroup.value = group
@@ -150,7 +156,7 @@ async function showMembers(group: Group) {
   members.value = []
   error.value = ''
   membersOpen.value = true
-  await run(loadMembers)
+  await run(() => loadMembers(group.id))
 }
 async function addMember() {
   if (
@@ -245,7 +251,7 @@ async function removeMember(member: GroupMember) {
         :busy="saving"
         :error="error"
         @primary="save"
-        ><TextBox v-model:Text="form.name" Header="名称" aria-label="用户组名称" :MaxLength="64" /><WinSelect
+        ><TextBox v-model:Text="form.name" Header="名称" aria-label="用户组名称" :MaxLength="48" /><WinSelect
           v-model="form.groupType"
           label="用户组类型"
           :options="groupTypes.filter((type) => isGlobal || type.value !== 'global')"

@@ -62,8 +62,8 @@ const { data, loading, error, reload } = useResource(
     }
     if (isSearch) {
       params.set('q', searchTerm)
-      const posts = await api<PostSummary[]>(`/api/posts?${params}`, { token: site.token.value })
-      return { posts, page: 1, pageSize: posts.length, total: posts.length, totalPages: 1 }
+      params.set('page', String(requestedPage))
+      return api<PostFeedPage>(`/api/posts/search?${params}`, { token: site.token.value })
     }
     params.set('page', String(requestedPage))
     return api<PostFeedPage>(`/api/posts?${params}`, { token: site.token.value })
@@ -176,7 +176,7 @@ function compose() {
           /></EmptyState>
           <PostList v-else :posts="posts" @open="openPost" />
           <nav
-            v-if="!isSearch && !error && data.totalPages > 1"
+            v-if="!error && data.totalPages > 1"
             class="feed-pagination"
             aria-label="帖子翻页"
           >

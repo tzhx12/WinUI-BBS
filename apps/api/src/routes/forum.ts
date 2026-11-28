@@ -12,10 +12,11 @@ import { replyPage } from '../replies.js'
 import { registerReplyRoutes } from './replies.js'
 import { registerFollowRoutes } from './follows.js'
 import { postUnlocks, validateContentLocks, visibleBody } from '../lockedContent.js'
-import { postFeedColumns, searchPosts } from '../postSearch.js'
+import { postFeedColumns, searchPosts, searchPostsPage } from '../postSearch.js'
 import { readTurnstileConfig } from '../turnstile.js'
 
 const currentLevel = readerLevel
+const numericId = z.string().regex(/^\d{1,18}$/)
 export async function registerForumRoutes(
   app: FastifyInstance,
   uploadRoot = resolve(process.cwd(), 'data/uploads'),
@@ -137,7 +138,9 @@ export async function registerForumRoutes(
   })
 
   app.post('/api/groups/:id/join', { preHandler: authenticate }, async (request, reply) => {
-    const { id } = request.params as { id: string }
+    const idParsed = numericId.safeParse((request.params as { id: string }).id)
+    if (!idParsed.success) return reply.code(400).send({ error: '公开用户组编号无效' })
+    const id = idParsed.data
     const result = await query(
       `INSERT INTO group_memberships (user_uid, group_id)
        SELECT $1, id FROM user_groups WHERE id = $2 AND group_type = 'public' AND is_joinable = TRUE
@@ -155,7 +158,9 @@ export async function registerForumRoutes(
   })
 
   app.delete('/api/groups/:id/leave', { preHandler: authenticate }, async (request, reply) => {
-    const { id } = request.params as { id: string }
+    const idParsed = numericId.safeParse((request.params as { id: string }).id)
+    if (!idParsed.success) return reply.code(400).send({ error: '公开用户组编号无效' })
+    const id = idParsed.data
     const result = await query(
       `DELETE FROM group_memberships gm USING user_groups g
        WHERE gm.group_id = g.id AND gm.group_id = $1 AND gm.user_uid = $2
@@ -183,7 +188,7 @@ export async function registerForumRoutes(
     }
     const parsed = z
       .object({
-        category: z.string().optional(),
+        category: numericId.optional(),
         q: z.string().trim().min(1, '搜索关键词不能为空').max(120, '搜索关键词最多 120 字').optional(),
         sort: z.enum(['latest', 'popular']).optional(),
         followingFirst: z.enum(['true', 'false']).optional(),
@@ -269,11 +274,13 @@ export async function registerForumRoutes(
   })
 
   app.delete('/api/me/posts/:id', { preHandler: authenticate }, async (request, reply) => {
+    const idParsed = z.uuid().safeParse((request.params as { id: string }).id)
+    if (!idParsed.success) return reply.code(400).send({ error: '帖子编号无效' })
     const result = await query(
       `UPDATE posts SET deleted_at = NOW(), deletion_source = 'author', deleted_by = $2,
       purge_after = NOW() + (SELECT setting_value::text::integer FROM app_settings WHERE setting_key = 'trash_retention_days') * INTERVAL '1 day'
       WHERE id = $1 AND author_uid = $2 AND deleted_at IS NULL RETURNING id, deleted_at, purge_after`,
-      [(request.params as { id: string }).id, request.user.uid],
+      [idParsed.data, request.user.uid],
     )
     if (!result.rows[0]) return reply.code(404).send({ error: '帖子不存在或不属于你' })
     return result.rows[0]
@@ -292,7 +299,9 @@ export async function registerForumRoutes(
   })
 
   app.get('/api/me/trash/:id', { preHandler: authenticate }, async (request, reply) => {
-    const { id } = request.params as { id: string }
+    const idParsed = z.uuid().safeParse((request.params as { id: string }).id)
+    if (!idParsed.success) return reply.code(400).send({ error: '帖子编号无效' })
+    const id = idParsed.data
     const post = await query(
       `SELECT p.id, p.category_id, p.title, p.body, p.copyright_license, p.status, p.is_pinned, p.minimum_reader_level,
       p.view_count, p.created_at, p.deleted_at, p.purge_after, p.review_reason,
@@ -315,13 +324,38 @@ export async function registerForumRoutes(
   })
 
   app.post('/api/me/trash/:id/restore', { preHandler: authenticate }, async (request, reply) => {
+    const idParsed = z.uuid().safeParse((request.params as { id: string }).id)
+    if (!idParsed.success) return reply.code(400).send({ error: '帖子编号无效' })
     const result = await query(
       `UPDATE posts SET deleted_at = NULL, purge_after = NULL, deleted_by = NULL, updated_at = NOW()
       WHERE id = $1 AND author_uid = $2 AND deleted_at IS NOT NULL AND deletion_source = 'author' AND purge_after > NOW() RETURNING id, status`,
-      [(request.params as { id: string }).id, request.user.uid],
+      [idParsed.data, request.user.uid],
     )
     if (!result.rows[0]) return reply.code(404).send({ error: '回收站帖子不存在或已到期' })
     return result.rows[0]
+  })
+
+  app.get('/api/posts/search', async (request, reply) => {
+    let readerLevel = 0
+    if (request.headers.authorization) {
+      const authResult = await authenticate(request, reply)
+      if (authResult) return authResult
+      readerLevel = await currentLevel(request.user.uid)
+    }
+    const parsed = z
+      .object({
+        category: numericId.optional(),
+        q: z.string().trim().min(1, '搜索关键词不能为空').max(120, '搜索关键词最多 120 字'),
+        sort: z.enum(['latest', 'popular']).optional(),
+        page: z.coerce.number().int().min(1).default(1),
+      })
+      .safeParse(request.query)
+    if (!parsed.success)
+      return reply.code(400).send({
+        error: parsed.error.issues.find((issue) => issue.path[0] === 'q')?.message || '筛选条件无效',
+      })
+    const { category, q, sort = 'latest', page } = parsed.data
+    return searchPostsPage(readerLevel, category, q, sort, page)
   })
 
   app.get('/api/posts/:id', async (request, reply) => {
@@ -333,7 +367,9 @@ export async function registerForumRoutes(
       readerLevel = await currentLevel(request.user.uid)
       uid = request.user.uid
     }
-    const { id } = request.params as { id: string }
+    const idParsed = z.uuid().safeParse((request.params as { id: string }).id)
+    if (!idParsed.success) return reply.code(400).send({ error: '帖子编号无效' })
+    const id = idParsed.data
     const post = await query(
       `SELECT p.id, p.category_id, p.title, p.body, p.copyright_license, p.status, p.is_pinned, p.minimum_reader_level,
               p.view_count, p.created_at, p.review_reason, c.slug AS category_slug, c.name AS category_name, c.accent_color AS category_color,
@@ -469,8 +505,10 @@ export async function registerForumRoutes(
     }
   })
 
-  app.post('/api/posts/:id/like', { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string }
+  app.post('/api/posts/:id/like', { preHandler: authenticate }, async (request, reply) => {
+    const idParsed = z.uuid().safeParse((request.params as { id: string }).id)
+    if (!idParsed.success) return reply.code(400).send({ error: '帖子编号无效' })
+    const id = idParsed.data
     const post = await query<{
       minimum_reader_level: number
       category_minimum_reader_level: number

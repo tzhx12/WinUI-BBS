@@ -52,8 +52,13 @@ async function submit() {
 }
 </script>
 <template>
-  <template v-if="!site.user.value || (site.user.value.uid !== userUid && site.user.value.uid !== ownerUid)">
-    <a href="#report" class="report-link" @click.prevent="startReport">{{ label || '举报' }}</a>
+  <template
+    v-if="
+      !site.user.value ||
+      (!site.user.value.isBanned && site.user.value.uid !== userUid && site.user.value.uid !== ownerUid)
+    "
+  >
+    <button type="button" class="report-link" @click="startReport">{{ label || '举报' }}</button>
     <WinDialog
       v-model:open="open"
       title="举报内容"

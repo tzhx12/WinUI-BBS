@@ -2,14 +2,14 @@
 import { PersonPicture } from 'winuionweb'
 import type { User } from '../types'
 import { useSite } from '../site'
-import { formatDate, groupTypes } from '../utils'
+import { copyText, formatDate, groupTypes } from '../utils'
 import WinButton from './ui/WinButton.vue'
 import ReportLink from './ReportLink.vue'
 defineProps<{ user: User }>()
 const site = useSite()
 async function copyUuid(uuid: string) {
-  await navigator.clipboard.writeText(uuid)
-  site.notify('UUID 已复制')
+  const ok = await copyText(uuid)
+  site.notify(ok ? 'UUID 已复制' : '复制失败，请手动复制 UUID')
 }
 </script>
 <template>

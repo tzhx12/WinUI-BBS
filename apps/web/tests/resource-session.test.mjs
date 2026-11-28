@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { createRenderer, h, nextTick } from 'vue'
 import { createSite, siteKey } from '../src/site.ts'
 import { useResource } from '../src/composables/useResource.ts'
+import { isValidDraft, readDraft } from '../src/drafts.ts'
 
 const deferred = () => {
   let resolve, reject
@@ -130,4 +131,119 @@ test('expired stored sessions load public categories after becoming a guest', as
   assert.equal(site.user.value, null)
   assert.equal(categoriesAuthorization, null)
   assert.deepEqual(site.categories.value, [])
+})
+
+test('overlapping resource runs keep saving true until the last action completes', async () => {
+  let resource
+  const app = renderer.createApp({
+    setup() {
+      resource = useResource(async () => 'ready', 'initial')
+      return () => h('div')
+    },
+  })
+  app.provide(siteKey, { notify() {} })
+  app.mount({})
+
+  const first = deferred()
+  const second = deferred()
+  const runOne = resource.run(() => first.promise)
+  const runTwo = resource.run(() => second.promise)
+  assert.equal(resource.saving.value, true)
+
+  first.resolve('done-1')
+  await runOne
+  assert.equal(resource.saving.value, true)
+
+  second.resolve('done-2')
+  await runTwo
+  assert.equal(resource.saving.value, false)
+  app.unmount()
+})
+
+test('refreshUnread signs out on active-token 401 and ignores stale-token 401s', async (t) => {
+  browserEnvironment(t)
+  const requests = []
+  globalThis.fetch = () => {
+    const request = deferred()
+    requests.push(request)
+    return request.promise
+  }
+  const site = createSite()
+  site.token.value = 'first'
+  site.user.value = { uid: '1', permissions: [] }
+
+  const stale = site.refreshUnread()
+  site.token.value = 'second'
+  const current = site.refreshUnread()
+
+  requests[0].resolve(Response.json({ error: 'expired' }, { status: 401 }))
+  await stale
+  assert.equal(site.token.value, 'second')
+  assert.equal(site.user.value.uid, '1')
+
+  requests[1].resolve(Response.json({ error: 'expired' }, { status: 401 }))
+  await current
+  assert.equal(site.token.value, null)
+  assert.equal(site.user.value, null)
+})
+
+test('isValidDraft rejects malformed records and readDraft deletes corrupt IndexedDB entries', async (t) => {
+  assert.equal(isValidDraft(null), false)
+  assert.equal(isValidDraft({ body: {}, assets: [], metadata: {} }), false)
+  assert.equal(
+    isValidDraft({ body: { blocks: [] }, assets: [{ id: '1', name: 'a.png', file: 'not-blob' }], metadata: {} }),
+    false,
+  )
+  assert.equal(
+    isValidDraft({ body: { blocks: [] }, assets: [{ id: '1', name: 'a.png', file: new Blob(['ok']) }], metadata: {} }),
+    true,
+  )
+
+  const originalIndexedDB = globalThis.indexedDB
+  t.after(() => {
+    globalThis.indexedDB = originalIndexedDB
+  })
+
+  const storeMap = new Map([['corrupt-key', { body: 'broken' }]])
+  const fakeDb = {
+    transaction() {
+      const tx = {
+        oncomplete: null,
+        onerror: null,
+        onabort: null,
+        objectStore() {
+          return {
+            get(key) {
+              const req = { result: undefined, onsuccess: null, onerror: null }
+              queueMicrotask(() => {
+                req.result = storeMap.get(key)
+                req.onsuccess?.()
+              })
+              return req
+            },
+            delete(key) {
+              storeMap.delete(key)
+              queueMicrotask(() => tx.oncomplete?.())
+            },
+            put(value, key) {
+              storeMap.set(key, value)
+              queueMicrotask(() => tx.oncomplete?.())
+            },
+          }
+        },
+      }
+      return tx
+    },
+  }
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: fakeDb, onupgradeneeded: null, onsuccess: null, onerror: null }
+      queueMicrotask(() => req.onsuccess?.())
+      return req
+    },
+  }
+
+  const loaded = await readDraft('corrupt-key')
+  assert.equal(loaded, undefined)
+  assert.equal(storeMap.has('corrupt-key'), false)
 })

@@ -134,7 +134,14 @@ async function followChanged(following: boolean) {
           <template v-if="tab === 'posts'"
             ><EmptyState v-if="!data.posts.length" title="暂无可阅读的帖子" icon="chat" />
             <section v-for="post in data.posts" :key="post.id" class="surface-card favorite-post">
-              <PostListItem :item="post" @click="router.push(postPath(post))" />
+              <PostListItem
+                :item="post"
+                role="link"
+                tabindex="0"
+                @click="router.push(postPath(post))"
+                @keydown.enter.prevent="router.push(postPath(post))"
+                @keydown.space.prevent="router.push(postPath(post))"
+              />
             </section>
             <nav v-if="!error && data.totalPages > 1" class="feed-pagination" aria-label="帖子翻页">
               <div class="feed-page-controls">
