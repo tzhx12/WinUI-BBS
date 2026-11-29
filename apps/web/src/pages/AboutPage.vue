@@ -92,6 +92,12 @@ const projectGroups = [
         </p>
         <div class="about-links">
           <HyperlinkButton
+            Content="使用文档"
+            :NavigateUri="projectInfo.docsUrl"
+            TargetName="_blank"
+            rel="noopener noreferrer"
+          />
+          <HyperlinkButton
             Content="GitHub 项目"
             :NavigateUri="projectInfo.repositoryUrl"
             TargetName="_blank"
