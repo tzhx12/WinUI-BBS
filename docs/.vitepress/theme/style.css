@@ -1,0 +1,311 @@
+/* WinUI 3 Fluent Design inspired palette for VitePress */
+:root {
+  --vp-c-brand-1: #0067c0;
+  --vp-c-brand-2: #0078d4;
+  --vp-c-brand-3: #005a9e;
+  --vp-c-brand-soft: rgba(0, 120, 212, 0.12);
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(125deg, #005fb8 15%, #0078d4 52%, #00a2ad 100%);
+  --vp-home-hero-image-background-image: radial-gradient(
+    circle at 50% 50%,
+    rgba(0, 120, 212, 0.22) 0%,
+    rgba(0, 162, 173, 0.14) 45%,
+    transparent 72%
+  );
+  --vp-home-hero-image-filter: blur(44px);
+
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-bg: #0067c0;
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-button-brand-hover-bg: #0078d4;
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-text: #ffffff;
+  --vp-button-brand-active-bg: #005a9e;
+
+  --winui-card-border: rgba(0, 0, 0, 0.08);
+  --winui-card-shadow: 0 10px 30px rgba(0, 0, 0, 0.07), 0 2px 6px rgba(0, 0, 0, 0.04);
+  --winui-surface: rgba(255, 255, 255, 0.85);
+}
+
+.dark {
+  --vp-c-brand-1: #60cdff;
+  --vp-c-brand-2: #4cc2ff;
+  --vp-c-brand-3: #2899f5;
+  --vp-c-brand-soft: rgba(96, 205, 255, 0.14);
+
+  --vp-home-hero-name-background: linear-gradient(125deg, #60cdff 15%, #84d9ff 55%, #5eead4 100%);
+  --vp-home-hero-image-background-image: radial-gradient(
+    circle at 50% 50%,
+    rgba(96, 205, 255, 0.24) 0%,
+    rgba(94, 234, 212, 0.12) 45%,
+    transparent 72%
+  );
+
+  --vp-button-brand-bg: #60cdff;
+  --vp-button-brand-text: #0b1622;
+  --vp-button-brand-hover-bg: #7ad7ff;
+  --vp-button-brand-hover-text: #0b1622;
+  --vp-button-brand-active-bg: #4cc2ff;
+  --vp-button-brand-active-text: #0b1622;
+
+  --winui-card-border: rgba(255, 255, 255, 0.1);
+  --winui-card-shadow: 0 14px 36px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.25);
+  --winui-surface: rgba(32, 32, 34, 0.86);
+}
+
+/* Fluent card refinement for Home Features */
+.VPFeatures .VPFeature {
+  border-radius: 12px;
+  border: 1px solid var(--winui-card-border);
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.VPFeatures .VPFeature:hover {
+  transform: translateY(-2px);
+  border-color: var(--vp-c-brand-1);
+  box-shadow: var(--winui-card-shadow);
+}
+
+/* Quick path cards on homepage */
+.role-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 24px 0 32px;
+}
+
+@media (max-width: 820px) {
+  .role-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.role-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px;
+  border-radius: 12px;
+  border: 1px solid var(--winui-card-border);
+  background: var(--vp-c-bg-soft);
+  text-decoration: none !important;
+  color: inherit !important;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.role-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--vp-c-brand-1);
+  box-shadow: var(--winui-card-shadow);
+}
+
+.role-card-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
+}
+
+.role-card h3 {
+  margin: 4px 0 0 !important;
+  font-size: 17px !important;
+  line-height: 1.4 !important;
+  border: none !important;
+  padding: 0 !important;
+}
+
+.role-card p {
+  margin: 0 !important;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--vp-c-text-2);
+}
+
+.role-card-link {
+  margin-top: auto;
+  padding-top: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--vp-c-brand-1);
+}
+
+/* Visual flow steps */
+.flow-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+
+.flow-step {
+  position: relative;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--winui-card-border);
+}
+
+.flow-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--vp-c-brand-1);
+  color: #ffffff;
+  margin-bottom: 8px;
+}
+
+.dark .flow-step-num {
+  color: #0b1622;
+}
+
+.flow-step strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 15px;
+}
+
+.flow-step p {
+  margin: 0 !important;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--vp-c-text-2);
+}
+
+/* Priority ladder (e.g., review rules) */
+.priority-ladder {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 18px 0;
+}
+
+.priority-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--vp-c-bg-soft);
+  border-left: 4px solid var(--vp-c-brand-1);
+}
+
+.priority-item.warn {
+  border-left-color: #d97706;
+}
+
+.priority-item.success {
+  border-left-color: #16a34a;
+}
+
+.priority-rank {
+  flex: none;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
+}
+
+.priority-item.warn .priority-rank {
+  background: rgba(217, 119, 6, 0.14);
+  color: #d97706;
+}
+
+.priority-item.success .priority-rank {
+  background: rgba(22, 163, 74, 0.14);
+  color: #16a34a;
+}
+
+/* Two-up side-by-side screenshot layout */
+.screenshot-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 20px 0;
+}
+
+@media (max-width: 720px) {
+  .screenshot-pair {
+    grid-template-columns: 1fr;
+  }
+}
+
+.screenshot-pair .doc-shot {
+  margin: 0;
+}
+
+/* Better table readability */
+.vp-doc table {
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.vp-doc img {
+  border-radius: 8px;
+}
+
+/* Architecture box grid */
+.arch-diagram {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 20px 0;
+  padding: 20px;
+  border-radius: 12px;
+  border: 1px solid var(--winui-card-border);
+  background: var(--vp-c-bg-soft);
+}
+
+.arch-layer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--vp-c-bg);
+  border: 1px solid var(--winui-card-border);
+}
+
+.arch-layer-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vp-c-brand-1);
+}
+
+.arch-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.arch-pill {
+  font-size: 13px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--winui-card-border);
+  color: var(--vp-c-text-1);
+}
+
+.arch-arrow {
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--vp-c-text-3);
+}

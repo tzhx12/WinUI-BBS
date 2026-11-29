@@ -15,3 +15,5 @@ HANDOFF.md
 apps/web/AGENTS.md
 release/
 .agents/
+docs/.vitepress/cache/
+docs/.vitepress/dist/

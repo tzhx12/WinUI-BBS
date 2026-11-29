@@ -55,7 +55,12 @@ try {
     await mkdir(dirname(destination), { recursive: true })
     await cp(entry, destination, {
       recursive: true,
-      filter: (source) => !source.split(/[\\/]/).includes('uploads'),
+      filter: (source) => {
+        const parts = source.split(/[\\/]/)
+        if (parts.includes('uploads') || parts.includes('node_modules')) return false
+        if (parts.includes('docs') && (parts.includes('.vitepress') || parts.includes('public'))) return false
+        return true
+      },
     })
   }
   await normalizeModes(staging)

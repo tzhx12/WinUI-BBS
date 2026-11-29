@@ -3,11 +3,12 @@
 [简体中文](README.md) | English
 
 [![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-0078D4)](package.json)
+[![Docs](https://img.shields.io/badge/docs-VitePress-0067C0)](https://tzhx12.github.io/WinUI-BBS/)
 [![GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-2d7d46)](LICENSE)
 
 An open-source discussion forum with a **WinUI-style interface**, built with Vue 3, WinUIonWeb, Fastify and PostgreSQL. It provides rich discussions, user spaces, fine-grained permissions and a visual administration panel. The interface is currently in Simplified Chinese.
 
-[GitHub](https://github.com/tzhx12/WinUI-BBS) · [Report an issue](https://github.com/tzhx12/WinUI-BBS/issues) · [Configuration guide](docs/configuration.en.md)
+[Documentation Site](https://tzhx12.github.io/WinUI-BBS/) · [GitHub](https://github.com/tzhx12/WinUI-BBS) · [Report an issue](https://github.com/tzhx12/WinUI-BBS/issues) · [Configuration guide](docs/configuration.en.md)
 
 Read [Secure deployment](docs/security.en.md) before exposing the site publicly, including session secrets, HTTPS and trusted proxies.
 

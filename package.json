@@ -30,7 +30,10 @@
     "version:next": "node scripts/version.mjs next",
     "test:release": "node --test scripts/tests/*.test.mjs",
     "package:release": "node scripts/package.mjs",
-    "package:verify": "node scripts/smoke-package.mjs"
+    "package:verify": "node scripts/smoke-package.mjs",
+    "docs:dev": "npm --prefix docs run dev",
+    "docs:build": "npm --prefix docs run build",
+    "docs:preview": "npm --prefix docs run preview"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"
