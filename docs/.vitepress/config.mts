@@ -44,7 +44,7 @@ export default defineConfig({
       { text: '管理后台', link: '/admin/overview', activeMatch: '^/admin/' },
       { text: '部署与运维', link: '/deploy/installation', activeMatch: '^/deploy/' },
       {
-        text: 'v1.1.0',
+        text: 'v1.2.0',
         items: [
           { text: '版本更新日志', link: '/reference/changelog' },
           { text: '项目架构与开发', link: '/reference/architecture' },

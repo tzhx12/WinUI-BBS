@@ -2,7 +2,7 @@
 
 简体中文 | [English](README.en.md)
 
-[![版本 1.1.0](https://img.shields.io/badge/version-1.1.0-0078D4)](package.json)
+[![版本 1.2.0](https://img.shields.io/badge/version-1.2.0-0078D4)](package.json)
 [![使用文档](https://img.shields.io/badge/docs-VitePress-0067C0)](https://tzhx12.github.io/WinUI-BBS/)
 [![GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-2d7d46)](LICENSE)
 
@@ -12,7 +12,7 @@
 
 公网部署前请阅读[安全部署](docs/security.md)，配置随机密钥、HTTPS 与可信代理。
 
-[1.1.0 更新说明](docs/release-1.1.0.md)
+[1.2.0 更新说明](docs/release-1.2.0.md)
 
 ## 功能
 
@@ -32,7 +32,7 @@
 
 用户和管理员可以管理图片、个人表情包、社区表情包和站点图标。远端表情支持搜索、预览、静态/GIF 导入和行内插入。
 
-支持本地和兼容 S3 的对象存储，提供容量监控、自动切换、空间提醒和按时间回收普通图片。表情包、头像和站点图标受回收保护；容量配额、存储优先级和回收批次可在后台配置。远端表情下载与图库写入分开处理，慢速下载不会一直占用普通上传所需的存储写锁。
+支持本地存储和多个提供商的 S3 兼容存储桶。可逐桶测试连接、调整写入顺序和访问方式，分别监控容量、自动切换和接收空间提醒。表情包、头像和站点图标受回收保护；容量配额、存储优先级和回收批次可在后台配置。远端表情下载与图库写入分开处理，慢速下载不会一直占用普通上传所需的存储写锁。
 
 ### 外观与跨系统界面
 

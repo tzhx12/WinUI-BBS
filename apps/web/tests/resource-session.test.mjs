@@ -247,3 +247,44 @@ test('isValidDraft rejects malformed records and readDraft deletes corrupt Index
   assert.equal(loaded, undefined)
   assert.equal(storeMap.has('corrupt-key'), false)
 })
+
+test('system theme follows changes until a manual toggle and removes the listener', (t) => {
+  browserEnvironment(t)
+  const original = globalThis.window
+  t.after(() => { globalThis.window = original })
+  const media = Object.assign(new EventTarget(), { matches: true })
+  globalThis.window = { matchMedia: () => media }
+  localStorage.setItem('forum-theme', 'system')
+  const site = createSite()
+  assert.equal(site.theme.value, 'dark')
+  media.matches = false
+  media.dispatchEvent(new Event('change'))
+  assert.equal(document.documentElement.dataset.theme, 'light')
+  site.toggleTheme()
+  assert.equal(localStorage.getItem('forum-theme'), 'dark')
+  media.dispatchEvent(new Event('change'))
+  assert.equal(site.theme.value, 'dark')
+})
+
+test('older category and unread responses cannot overwrite a newer refresh', async (t) => {
+  browserEnvironment(t)
+  const requests = []
+  globalThis.fetch = () => {
+    const request = deferred()
+    requests.push(request)
+    return request.promise
+  }
+  const site = createSite()
+  site.token.value = 'current'
+  site.user.value = { uid: '1' }
+  const old = Promise.all([site.refreshUnread(), site.loadCategories()])
+  const latest = Promise.all([site.refreshUnread(), site.loadCategories()])
+  requests[2].resolve(Response.json({ count: 0 }))
+  requests[3].resolve(Response.json([{ name: 'new' }]))
+  await latest
+  requests[0].resolve(Response.json({ count: 9 }))
+  requests[1].resolve(Response.json([{ name: 'old' }]))
+  await old
+  assert.equal(site.unreadCount.value, 0)
+  assert.equal(site.categories.value[0].name, 'new')
+})

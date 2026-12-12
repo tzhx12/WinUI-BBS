@@ -147,6 +147,8 @@ export interface NotificationBlockPage {
 export interface MediaAsset {
   id: string
   storage_key: string
+  storage_backend: 'local' | 's3'
+  storage_label?: string | null
   original_name: string
   mime_type: string
   byte_size: number

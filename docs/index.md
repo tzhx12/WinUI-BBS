@@ -22,7 +22,7 @@ hero:
 features:
   - icon: 🪟
     title: 原生 WinUI Fluent 体验
-    details: 支持浅色 / 深色主题、12 种强调色、紧凑导航与 90%–125% 文字缩放；Windows 使用本机 Segoe Fluent Icons，非 Windows 自动加载内置 Fluent UI System Icons。
+    details: 支持浅色 / 深色 / 跟随系统主题、12 种强调色、紧凑导航与 90%–125% 文字缩放；Windows 使用本机 Segoe Fluent Icons，非 Windows 自动加载内置 Fluent UI System Icons。
   - icon: ✍️
     title: 沉浸式块编辑器与内容玩法
     details: 内置中文 Editor.js 编辑器、浏览器 IndexedDB 本地草稿自动恢复、剧透遮罩、回复/点赞/关注后解锁的隐藏段落，以及 CC 协议版权声明实时预览。
@@ -34,7 +34,7 @@ features:
     details: 6 类用户组、18 项权限、临时成员关系定时到期；后台导航按当前账号权限动态呈现，每 30 秒及切回窗口自动复核权限边界。
   - icon: 🖼️
     title: 弹性图床、表情包与 S3 对象存储
-    details: 支持本地与兼容 S3 存储自动切换、三种图片访问方式、95% 容量提醒与自动回收保护，以及兼容 Bmoji 的远端行内表情与社区置顶表情包。
+    details: 支持本地与多个提供商的 S3 兼容存储桶自动切换、三种图片访问方式、95% 容量提醒与自动回收保护，以及兼容 Bmoji 的远端行内表情与社区置顶表情包。
   - icon: 🔐
     title: 现代账号安全与一键托管运维
     details: 支持 SMTP 邮箱验证、限次密码找回、TOTP 两步验证与 Cloudflare Turnstile；提供 Debian / Ubuntu 一键 systemd 安装脚本与后台可视化系统更新。

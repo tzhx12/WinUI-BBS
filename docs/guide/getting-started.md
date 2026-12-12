@@ -44,7 +44,7 @@ curl -fsSL https://github.com/tzhx12/WinUI-BBS/releases/latest/download/install.
 安装完成后，终端末尾会输出类似下面的一行提示：
 
 ```text
-WinUI-BBS 1.1.0 installed. Administrator setup: http://YOUR_SERVER_IP:4000/#/setup/8f3a...（64位随机令牌）
+WinUI-BBS 1.2.0 installed. Administrator setup: http://YOUR_SERVER_IP:4000/#/setup/8f3a...（64位随机令牌）
 ```
 
 ::: warning 公网部署请尽快配置 HTTPS 反向代理

@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { adminPermissions, authenticate, requirePermission } from '../auth.js'
 import { inTransaction, query } from '../db.js'
-import { replaceDeletedImages, mediaError, saveUpload } from '../media.js'
+import { replaceDeletedImages, mediaError, saveUpload, setSiteIcon } from '../media.js'
 import {
   mediaLimitsSchema,
   contentLimits,
@@ -20,10 +20,17 @@ import {
 } from '../emoji.js'
 import {
   storageSchema,
+  storageTestSchema,
   publicStorageSettings,
   readStorageSettings,
   mergeStorageSettings,
+  persistStorageSettings,
+  probeBucket,
+  type S3Settings,
+} from '../storageSettings.js'
+import {
   storageStatus,
+  diskInventory,
   withStorageLock,
   testObjectStorage,
   monitorStorage,
@@ -49,8 +56,10 @@ export async function registerMediaRoutes(
       return
     const key = path.slice('/uploads/'.length)
     if (!/^[\w.-]+$/.test(key)) return
-    const result = await query<StoredFile & { mime_type: string }>(
-      "SELECT * FROM media_assets WHERE storage_key=$1 AND storage_backend='s3'",
+    const result = await query<StoredFile & { mime_type: string; config: S3Settings }>(
+      `SELECT m.storage_location,m.byte_size,m.mime_type,l.config
+       FROM media_assets m JOIN storage_locations l ON l.id=(m.storage_location->>'id')::bigint
+       WHERE m.storage_key=$1 AND m.storage_backend='s3'`,
       [key],
     )
     const asset = result.rows[0]
@@ -58,23 +67,33 @@ export async function registerMediaRoutes(
     const directUrl = await objectAccessUrl(
       asset,
       request.method as 'GET' | 'HEAD',
+      asset.config,
     )
     if (directUrl)
       return reply.header('Cache-Control', 'no-store').redirect(directUrl)
+    const stream = request.method === 'HEAD' ? undefined : await getObjectFile(asset, asset.config)
     reply
       .type(asset.mime_type)
       .header('Cache-Control', 'public, max-age=0, must-revalidate')
       .header('Content-Length', asset.byte_size)
-    if (request.method === 'HEAD') return reply.send()
-    return reply.send(await getObjectFile(asset))
+    return reply.send(stream)
   })
   app.get(
     '/api/admin/storage',
     { preHandler: adminPermissions.media },
-    async () => ({
-      settings: publicStorageSettings(await readStorageSettings()),
-      status: await storageStatus(uploadRoot),
-    }),
+    async (request) => {
+      const config = await readStorageSettings()
+      const includeDisks = (request.query as { disks?: string }).disks !== '0'
+      return {
+        ...publicStorageSettings(config),
+        status: await storageStatus(uploadRoot, config, includeDisks),
+      }
+    },
+  )
+  app.get(
+    '/api/admin/storage/disks',
+    { preHandler: adminPermissions.media },
+    async () => diskInventory(uploadRoot),
   )
   app.patch(
     '/api/admin/storage',
@@ -86,45 +105,9 @@ export async function registerMediaRoutes(
           .code(400)
           .send({ error: '请检查存储地址、图片访问方式、容量和回收大小' })
       await withStorageLock(async () => {
-        const settings = await mergeStorageSettings(
-          parsed.data,
-          await readStorageSettings(),
-        )
-        await inTransaction(async (client) => {
-          // Apply access mode and credential changes only to this endpoint/bucket's files.
-          if (settings.s3.accessKeyId && settings.s3.secretAccessKey)
-            await client.query(
-              `UPDATE storage_locations SET config=config || $1::jsonb
-            WHERE config->>'endpoint'=$2 AND config->>'bucket'=$3`,
-              [
-                JSON.stringify({
-                  accessKeyId: settings.s3.accessKeyId,
-                  secretAccessKey: settings.s3.secretAccessKey,
-                  accessMode: settings.s3.accessMode,
-                  publicBaseUrl: settings.s3.publicBaseUrl,
-                }),
-                settings.s3.endpoint,
-                settings.s3.bucket,
-              ],
-            )
-          await saveSettings({ media_storage: settings }, client)
-          await client.query(
-            `INSERT INTO audit_events(actor_uid,action_key,target_type,details)
-          VALUES($1,'media.storage_settings','settings',$2)`,
-            [
-              request.user.uid,
-              JSON.stringify({
-                preference: settings.preference,
-                localMaxBytes: settings.localMaxBytes,
-                recycleBytes: settings.recycleBytes,
-                objectStorageEnabled: settings.s3.enabled,
-                objectAccessMode: settings.s3.accessMode,
-                publicBaseUrl: settings.s3.publicBaseUrl,
-              }),
-            ],
-          )
-        })
-        await monitorStorage(uploadRoot)
+        const settings = mergeStorageSettings(parsed.data, await readStorageSettings())
+        await inTransaction((client) => persistStorageSettings(client, settings, request.user.uid))
+        await monitorStorage(uploadRoot, settings).catch(() => request.log.warn('Storage capacity check failed'))
       })
       return { saved: true }
     },
@@ -133,14 +116,10 @@ export async function registerMediaRoutes(
     '/api/admin/storage/test',
     { preHandler: adminPermissions.media },
     async (request, reply) => {
-      const parsed = storageSchema.safeParse(request.body)
+      const parsed = storageTestSchema.safeParse(request.body)
       if (!parsed.success)
         return reply.code(400).send({ error: '请检查对象存储设置' })
-      const settings = await mergeStorageSettings(
-        parsed.data,
-        await readStorageSettings(),
-      )
-      await testObjectStorage(settings.s3)
+      await testObjectStorage(probeBucket(parsed.data, await readStorageSettings()))
       return { connected: true }
     },
   )
@@ -268,7 +247,9 @@ export async function registerMediaRoutes(
       const totalPages = Math.max(1, Math.ceil(total / pageSize))
       const page = Math.min(parsed.data.page, totalPages)
       const images = await query(
-        `SELECT m.*,p.name AS pack_name,'/uploads/' || m.storage_key AS url
+        `SELECT m.*,p.name AS pack_name,'/uploads/' || m.storage_key AS url,
+         (SELECT COALESCE(NULLIF(l.config->>'label',''),l.config->>'bucket') FROM storage_locations l
+          WHERE l.id=(m.storage_location->>'id')::bigint) AS storage_label
       ${where} ORDER BY m.created_at DESC,m.id DESC LIMIT $4 OFFSET $5`,
         [...params, pageSize, (page - 1) * pageSize],
       )
@@ -429,7 +410,7 @@ export async function registerMediaRoutes(
       `${prefix}/media/:id`,
       { preHandler: guard },
       async (request) => {
-        await inTransaction(async (client) => {
+        const removed = await inTransaction(async (client) => {
           const result = await client.query<StoredFile>(
             'SELECT * FROM media_assets WHERE id=$1 AND NOT remote_cached AND ($2::bigint IS NULL OR created_by=$2) FOR UPDATE',
             [
@@ -445,7 +426,7 @@ export async function registerMediaRoutes(
           ])
           return result.rows[0]
         })
-        await withStorageLock(() => flushStorageDeletions(uploadRoot))
+        await withStorageLock(() => flushStorageDeletions(uploadRoot, [removed.storage_key]))
         return { deleted: true }
       },
     )
@@ -560,7 +541,7 @@ export async function registerMediaRoutes(
       { preHandler: guard },
       async (request) => {
         const id = (request.params as { id: string }).id
-        await inTransaction(async (client) => {
+        const keys = await inTransaction(async (client) => {
           if (!admin)
             await client.query(
               'SELECT uid FROM users WHERE uid=$1 FOR UPDATE',
@@ -630,46 +611,16 @@ export async function registerMediaRoutes(
           await client.query('DELETE FROM emoji_packs WHERE id=$1', [id])
           return []
         })
-        await withStorageLock(() => flushStorageDeletions(uploadRoot))
+        if (keys.length) await withStorageLock(() => flushStorageDeletions(uploadRoot, keys))
         return { deleted: true }
       },
     )
-  }
-  async function retirePreviousSiteIcon(nextUrl: string) {
-    const retired = await inTransaction(async (client) => {
-      const current = await client.query<{ url: string }>(
-        "SELECT setting_value #>> '{}' AS url FROM app_settings WHERE setting_key='site_icon_url' FOR UPDATE",
-      )
-      const previousUrl = current.rows[0]?.url || ''
-      await client.query(
-        "UPDATE app_settings SET setting_value=$1::jsonb WHERE setting_key='site_icon_url'",
-        [JSON.stringify(nextUrl)],
-      )
-      if (!previousUrl.startsWith('/uploads/') || previousUrl === nextUrl) return false
-      const key = previousUrl.slice('/uploads/'.length)
-      const oldAsset = await client.query<StoredFile & { id: string }>(
-        "SELECT * FROM media_assets WHERE storage_key=$1 AND collection='site_icon' FOR UPDATE",
-        [key],
-      )
-      const row = oldAsset.rows[0]
-      if (!row) return false
-      const usedAsAvatar = await client.query(
-        'SELECT 1 FROM users WHERE avatar_url=$1 LIMIT 1',
-        [previousUrl],
-      )
-      if (usedAsAvatar.rowCount) return false
-      await queueStorageDeletion(client, row)
-      await client.query('DELETE FROM media_assets WHERE id=$1', [row.id])
-      return true
-    })
-    if (retired) await withStorageLock(() => flushStorageDeletions(uploadRoot))
   }
   app.post(
     '/api/admin/site-icon',
     { preHandler: adminPermissions.settings },
     async (request, reply) => {
       const asset = await saveUpload(request, uploadRoot, 'site_icon')
-      await retirePreviousSiteIcon(asset.url)
       return reply.code(201).send(asset)
     },
   )
@@ -677,7 +628,8 @@ export async function registerMediaRoutes(
     '/api/admin/site-icon',
     { preHandler: adminPermissions.settings },
     async () => {
-      await retirePreviousSiteIcon('')
+      const retired = await inTransaction((client) => setSiteIcon(client, ''))
+      if (retired) await withStorageLock(() => flushStorageDeletions(uploadRoot, [retired]))
       return { reset: true }
     },
   )

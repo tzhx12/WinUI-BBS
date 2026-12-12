@@ -2,7 +2,7 @@
 
 [Project home](../README.en.md) · [简体中文](configuration.md)
 
-**Version 1.1.0** · GPL-3.0-only
+**Version 1.2.0** · GPL-3.0-only
 
 WinUI-BBS is an open-source discussion forum with a Vue 3 frontend, WinUIonWeb controls, a Fastify API and PostgreSQL.
 
@@ -14,7 +14,7 @@ WinUI-BBS is an open-source discussion forum with a Vue 3 frontend, WinUIonWeb c
 4. Run `npm install`, then `npm run dev` from the repository root.
 5. Open the complete private setup URL printed in the API startup log. The public homepage shows a preparation state until setup completes. The entry survives restarts and expires immediately after creating the administrator.
 
-The API listens on `http://127.0.0.1:4000`. It applies SQL migrations in filename order on startup, records applied files in `schema_migrations`, and stores uploaded media in `apps/api/data/uploads`.
+The API listens on `http://127.0.0.1:4000`. The `/api/health` endpoint queries PostgreSQL and returns HTTP 503 when the database is unavailable. A blank `WEB_ORIGIN` is treated as unset. It applies SQL migrations in filename order on startup, records applied files in `schema_migrations`, and stores uploaded media in `apps/api/data/uploads`.
 
 The unique global administrator group has every permission permanently. Its name can change, but its type and permissions cannot; it cannot be created or deleted. UID 1 is a permanent member and cannot be banned or suspended. Global administrators can add members; only UID 1 can remove other global administrators. Existing management groups can be deleted. Global administrators bypass post review and the username-change waiting period.
 
@@ -223,9 +223,13 @@ Post authors can report other people's replies on their own threads. Deleting a 
 
 In **图床与表情 → 上传与远端设置**, configure default storage and upload limits. Defaults are 1 GiB per user, 20 MiB per image, 20 personal emoji packs, 150 images per uploaded pack and 3 MiB per emoji image. Group settings can override individual limits; when several active groups specify a limit, the largest configured value applies. Unchecked overrides inherit the site default. The `media.use` permission controls personal image management and uploads; ordinary members receive it by default.
 
-In **图床与表情 → 存储设置**, administrators can see used, remaining and total capacity for each backend and free space on every logical server disk. Configure the local maximum, the preferred local or S3-compatible object-storage backend, this site's object-storage quota and the amount released by each automatic cleanup batch (500 MiB by default). A local maximum of 0 follows the free space on the upload directory's disk; when the preferred backend cannot fit an upload, the other enabled backend is selected automatically.
+In **图床与表情 → 存储设置**, click **添加存储桶** to add up to 32 S3-compatible buckets across providers. Each has its own endpoint, region, bucket name, prefix, credentials, addressing style, access mode and quota. Test each connection, reorder the buckets with **上移** and **下移**, then save. A bucket is identified by its endpoint and name, not its prefix. The existing single-bucket configuration is recognized automatically.
 
-Object-storage credentials are encrypted with `STORAGE_ENCRYPTION_KEY`, or `MAIL_ENCRYPTION_KEY` when the storage-specific key is not set. Each file records the configuration used for its upload, so changing or disabling the current endpoint does not break existing URLs. The quota is a site-local accounting limit and excludes unrelated objects in the same bucket. Active administrators with `media.manage` receive an in-site notification at 95% object-storage quota usage, or at 95% local-storage or upload-disk usage when object storage is disabled. If all enabled backends are full, the oldest ordinary images are reclaimed in batches and their post references are replaced with the deleted-image placeholder. Each batch releases at least the configured amount, or all remaining reclaimable space if less is available. Emoji packs, avatars and the site icon are never automatically reclaimed; failed S3 deletions remain queued for retry.
+A local maximum of 0 follows free space on the upload disk. Local-first checks local space before the enabled buckets in list order; object-first checks the buckets before local storage. Each file goes to one destination. If an S3 write fails, another eligible bucket may be tried. A network or permission failure does not trigger eviction or a fallback to local storage.
+
+Credentials are encrypted with `STORAGE_ENCRYPTION_KEY`, falling back to `MAIL_ENCRYPTION_KEY`. Leave the fields blank to keep the credentials for the same destination. Enter new credentials for a new destination. Disabling or removing a bucket stops new writes and automatic recycling there. Old objects still use their recorded location, so keep the original bucket, permissions and encryption key available.
+
+Only this site's uploads and pending deletions count towards each quota. At 95% utilization, active administrators with `media.manage` receive a separate notification for each enabled bucket, or for local storage and its disk when no bucket is enabled. If no destination has room, the oldest eligible images are reclaimed in batches (default 500 MiB). Emoji, avatars and the site icon are protected. Failed submissions roll back the replacements and recycling. Old files are deleted after commit, so the disk needs room to stage the new file. Failed deletions stay queued for retry.
 
 **对象存储图片访问方式** offers three modes. Server proxy remains the default:
 
@@ -253,7 +257,7 @@ Image management searches filenames, descriptions and pack names, combines searc
 
 ## About and open-source credits
 
-Open **关于** from the bottom of the navigation pane, above **外观设置** or **管理后台**. The page introduces WinUI-BBS, displays version 1.1.0 and provides links to its open-source dependencies. It is available to visitors and signed-in users.
+Open **关于** from the bottom of the navigation pane, above **外观设置** or **管理后台**. The page introduces WinUI-BBS, displays version 1.2.0 and provides links to its open-source dependencies. It is available to visitors and signed-in users.
 
 The project version comes from the root `package.json`. Site administrators can configure their own community name independently.
 

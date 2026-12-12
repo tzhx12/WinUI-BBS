@@ -12,7 +12,7 @@ WinUI-BBS/
 │   ├── api/                 # Fastify 5 后端 API、33+ 项 SQL 迁移与集成测试
 │   │   ├── migrations/      # 按编号顺序自动执行的 PostgreSQL SQL 迁移
 │   │   ├── src/             # 业务逻辑与路由（routes/）
-│   │   └── tests/           # PostgreSQL 独立 schema 集成测试（182 项）
+│   │   └── tests/           # PostgreSQL 独立 schema 集成测试（190 项）
 │   └── web/                 # Vue 3 + TypeScript + WinUIonWeb + Editor.js 前端
 │       ├── icons/           # Segoe <-> Fluent UI System Icons 映射表
 │       ├── scripts/         # 图标字体生成（build-icon-font.py）与压缩脚本
@@ -86,9 +86,9 @@ npm run check
 
 | 操作 | GitHub Actions 产出 | 示例 |
 | --- | --- | --- |
-| 推送 `dev` | CI Artifacts 中的 Alpha 构建包（保留 14 天） | `1.2.0-Alpha.5939d46` |
-| `dev` 合并到 `main`（版本号不变） | GitHub Pre-release（自动按集成批次递增 RC） | `1.2.0-rc.1` |
-| 在 `dev` 运行 `npm run version:set -- <x.y.z>` 后合并到 `main` | 通过 Ubuntu 24.04 systemd 实装验收后发布正式 GitHub Release | `1.2.0` |
+| 推送 `dev` | CI Artifacts 中的 Alpha 构建包（保留 14 天） | `1.3.0-Alpha.5939d46` |
+| `dev` 合并到 `main`（版本号不变） | GitHub Pre-release（自动按集成批次递增 RC） | `1.3.0-rc.1` |
+| 在 `dev` 运行 `npm run version:set -- <x.y.z>` 后合并到 `main` | 通过 Ubuntu 24.04 systemd 实装验收后发布正式 GitHub Release | `1.3.0` |
 
 如果下一正式版不是默认次版本（如计划直接发布 `2.0.0`），可在 `dev` 运行 `npm run version:next -- 2.0.0` 提前声明目标。
 

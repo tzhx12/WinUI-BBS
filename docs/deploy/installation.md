@@ -10,9 +10,9 @@ WinUI-BBS 生产环境无需额外配置复杂的 Nginx 静态资源规则：内
 
 ```text
 /opt/winui-bbs/
-├── current -> releases/1.1.0   # 当前正在运行的程序版本符号链接
+├── current -> releases/1.2.0   # 当前正在运行的程序版本符号链接
 ├── releases/                   # 各历史版本程序与生产依赖
-│   └── 1.1.0/
+│   └── 1.2.0/
 └── shared/                     # 跨版本持久化目录（升级保留）
     ├── .env                    # 数据库连接、JWT 与加密密钥（仅 root 可读）
     ├── data/                   # 本地上传图库与 site-assets 社区装扮图
@@ -117,7 +117,7 @@ server {
 
 重载 Nginx 后，在浏览器打开 `https://forum.example.com/api/health` 并检查响应头：
 
-- `/api/health` 返回 `{"status":"ok","database":"postgresql","version":"1.1.0"}`。
+- `/api/health` 返回 `{"status":"ok","database":"postgresql","version":"1.2.0"}`。
 - 响应头包含 `Strict-Transport-Security`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 和 `Content-Security-Policy`。
 - API 响应包含 `Cache-Control: no-store`。
 - 记得登录后台 **站点配置 → 站点设置**，把 **站点 URL** 更新为 `https://forum.example.com`。

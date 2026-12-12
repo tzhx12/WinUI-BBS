@@ -10,6 +10,7 @@ let f, s3, endpoint, config, pack
 const objects = new Map(),
   requests = []
 let failUploads = false
+const failDeletes = new Set()
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWioAAAAASUVORK5CYII=',
   'base64',
@@ -67,40 +68,7 @@ async function clear() {
 before(async () => {
   process.env.STORAGE_ENCRYPTION_KEY = randomBytes(32).toString('base64')
   f = await createManagementFixture()
-  s3 = Fastify()
-  s3.addContentTypeParser('*', { parseAs: 'buffer' }, (req, body, done) =>
-    done(null, body),
-  )
-  s3.route({
-    method: ['PUT', 'GET', 'HEAD', 'DELETE'],
-    url: '/*',
-    handler: async (req, reply) => {
-      const key = new URL(req.url, 'http://fixture').pathname
-      requests.push({
-        method: req.method,
-        key: req.url,
-        signed: req.headers.authorization?.startsWith('AWS4-HMAC-SHA256'),
-      })
-      if (req.method === 'PUT') {
-        if (failUploads)
-          return reply
-            .code(403)
-            .type('application/xml')
-            .send(
-              '<Error><Code>AccessDenied</Code><Message>denied</Message></Error>',
-            )
-        objects.set(key, Buffer.from(req.body))
-        return reply.header('ETag', '"fixture"').send('')
-      }
-      if (req.method === 'DELETE') {
-        objects.delete(key)
-        return reply.code(204).send()
-      }
-      if (!objects.has(key)) return reply.code(404).send('')
-      return reply.type('image/png').send(objects.get(key))
-    },
-  })
-  await s3.listen({ host: '127.0.0.1', port: 0 })
+  s3 = await provider()
   endpoint = `http://127.0.0.1:${s3.server.address().port}`
   config = (
     await f.request('GET', '/api/admin/storage', undefined, f.owner)
@@ -126,6 +94,46 @@ before(async () => {
     )
   ).json()
 })
+async function provider() {
+  const s3 = Fastify()
+  s3.addContentTypeParser('*', { parseAs: 'buffer' }, (req, body, done) =>
+    done(null, body),
+  )
+  s3.route({
+    method: ['PUT', 'GET', 'HEAD', 'DELETE'],
+    url: '/*',
+    handler: async (req, reply) => {
+      const key = new URL(req.url, 'http://fixture').pathname
+      requests.push({
+        port: req.port,
+        method: req.method,
+        access: req.headers.authorization?.match(/Credential=([^/]+)/)?.[1],
+        key: req.url,
+        signed: req.headers.authorization?.startsWith('AWS4-HMAC-SHA256'),
+      })
+      if (req.method === 'PUT') {
+        if (failUploads || key.startsWith('/unavailable/'))
+          return reply
+            .code(403)
+            .type('application/xml')
+            .send(
+              '<Error><Code>AccessDenied</Code><Message>denied</Message></Error>',
+            )
+        objects.set(key, Buffer.from(req.body))
+        return reply.header('ETag', '"fixture"').send('')
+      }
+      if (req.method === 'DELETE') {
+        if (failDeletes.has(key)) return reply.code(403).send('')
+        objects.delete(key)
+        return reply.code(204).send()
+      }
+      if (!objects.has(key)) return reply.code(404).send('')
+      return reply.type('image/png').send(objects.get(key))
+    },
+  })
+  await s3.listen({ host: '127.0.0.1', port: 0 })
+  return s3
+}
 after(async () => {
   await s3?.close()
   await f?.close()
@@ -777,7 +785,15 @@ test('post/reply attachments use S3, pending batch bytes count, failed publicati
   })
   assert.equal(reply.statusCode, 201, reply.body)
   assert.equal(objects.size, 3)
-  await configure({ s3: { capacityBytes: 1000 } })
+  const previousKeys = [...objects.keys()].sort()
+  const previousPost = (
+    await f.query('SELECT body FROM posts WHERE id=$1', [post.json().post.id])
+  ).rows[0].body
+  const previousAudit = (
+    await f.query(
+      "SELECT id FROM audit_events WHERE action_key='media.auto_recycle'",
+    )
+  ).rowCount
   const failed = await f.app.inject({
     method: 'POST',
     url: `/api/posts/00000000-0000-4000-8000-000000000001/replies`,
@@ -788,5 +804,287 @@ test('post/reply attachments use S3, pending batch bytes count, failed publicati
     payload: multipart({ body: replyBody }, 1),
   })
   assert.equal(failed.statusCode, 404, failed.body)
-  assert.equal(objects.size, 3)
+  assert.deepEqual([...objects.keys()].sort(), previousKeys)
+  assert.deepEqual(
+    (await f.query('SELECT body FROM posts WHERE id=$1', [post.json().post.id]))
+      .rows[0].body,
+    previousPost,
+  )
+  assert.equal(
+    (
+      await f.query(
+        "SELECT id FROM audit_events WHERE action_key='media.auto_recycle'",
+      )
+    ).rowCount,
+    previousAudit,
+  )
+  assert.equal((await f.query('SELECT * FROM storage_deletions')).rowCount, 0)
+})
+
+const overview = async () =>
+  (await f.request('GET', '/api/admin/storage', undefined, f.owner)).json()
+async function saveBuckets(buckets, changes = {}, status = 200) {
+  const response = await f.request(
+    'PATCH',
+    '/api/admin/storage',
+    {
+      localMaxBytes: 1,
+      preference: 's3',
+      recycleBytes: png.length,
+      buckets,
+      ...changes,
+    },
+    f.owner,
+  )
+  assert.equal(response.statusCode, status, response.body)
+}
+function destination(bucket, changes = {}) {
+  return {
+    ...config.s3,
+    bucket,
+    enabled: true,
+    capacityBytes: png.length,
+    prefix: 'forum/',
+    accessMode: 'proxy',
+    publicBaseUrl: '',
+    accessKeyId: 'fixture-' + bucket,
+    secretAccessKey: 'private-' + bucket,
+    ...changes,
+  }
+}
+
+test('independent providers: probe, quotas, credentials, alerts, order, historical reads and deletes', async (t) => {
+  await clear()
+  const other = await provider()
+  t.after(async () => {
+    await saveBuckets([], { preference: 'local' })
+    await other.close()
+  })
+  const a = destination('east', { label: '东区' })
+  const b = destination('west', {
+    label: '西区',
+    endpoint: `http://127.0.0.1:${other.server.address().port}`,
+    prefix: 'other/',
+  })
+  await saveBuckets([a, b])
+  const first = (await upload()).json()
+  const second = (await upload()).json()
+  assert.ok(objects.has('/east/forum/' + first.storage_key))
+  assert.ok(objects.has('/west/other/' + second.storage_key))
+  assert.notEqual(first.storage_location.id, second.storage_location.id)
+  const view = await overview()
+  const library = (
+    await f.request('GET', '/api/admin/media/search', undefined, f.owner)
+  ).json()
+  assert.deepEqual(library.items.map((asset) => asset.storage_label).sort(), [
+    '东区',
+    '西区',
+  ])
+  assert.deepEqual(
+    view.status.buckets.map((row) => row.usedBytes),
+    [png.length, png.length],
+  )
+  assert.equal(view.status.totalFreeBytes, 1)
+  assert.ok(
+    view.buckets.every(
+      (row) => row.hasCredentials && !row.accessKeyId && !row.secretAccessKey,
+    ),
+  )
+  assert.doesNotMatch(JSON.stringify(view), /private-west|fixture-west/)
+  for (const sql of [
+    "SELECT setting_value FROM app_settings WHERE setting_key='media_storage'",
+    "SELECT details FROM audit_events WHERE action_key='media.storage_settings'",
+    'SELECT config FROM storage_locations',
+  ])
+    assert.doesNotMatch(
+      JSON.stringify((await f.query(sql)).rows),
+      /private-west|fixture-west/,
+    )
+  const alerts = (
+    await f.query("SELECT title FROM notifications WHERE kind='storage'")
+  ).rows
+  assert.equal(alerts.length, 2)
+  assert.ok(alerts.some((r) => r.title.includes('西区')))
+  const [east, west] = view.buckets
+  const probe = await f.request(
+    'POST',
+    '/api/admin/storage/test',
+    { bucket: west },
+    f.owner,
+  )
+  assert.equal(probe.statusCode, 200, probe.body)
+  assert.ok(
+    requests
+      .slice(-3)
+      .every(
+        (r) =>
+          r.access === 'fixture-west' && r.port === other.server.address().port,
+      ),
+  )
+  assert.equal(objects.size, 2)
+  const larger = { ...west, capacityBytes: 5 * png.length, prefix: 'later/' }
+  await saveBuckets(
+    [
+      larger,
+      { ...east, capacityBytes: png.length * 2, accessMode: 'presigned' },
+    ],
+    { revision: view.settings.revision },
+  )
+  await saveBuckets([a], { revision: view.settings.revision }, 409)
+  const third = (await upload()).json()
+  assert.ok(objects.has('/west/later/' + third.storage_key))
+  assert.equal(requests.at(-1).access, 'fixture-west')
+  const redirect = await f.app.inject({ method: 'GET', url: first.url })
+  assert.equal(redirect.statusCode, 302)
+  assert.match(redirect.headers.location, /fixture-east/)
+  assert.deepEqual(
+    (await f.app.inject({ method: 'GET', url: second.url })).rawPayload,
+    png,
+  )
+  const legacy = (await overview()).settings
+  const patch = await f.request('PATCH', '/api/admin/storage', legacy, f.owner)
+  assert.equal(patch.statusCode, 200)
+  assert.equal((await overview()).buckets.length, 2)
+  await saveBuckets([{ ...larger, enabled: false }, east])
+  assert.equal((await overview()).status.totalFreeBytes, 1)
+  // The now-disabled provider is excluded even if it has the oldest file.
+  await f.query(
+    "UPDATE media_assets SET created_at=NOW()-INTERVAL '1 day' WHERE id=$1",
+    [second.id],
+  )
+  const fourth = (await upload()).json()
+  assert.ok(objects.has('/east/forum/' + fourth.storage_key))
+  assert.ok(objects.has('/west/other/' + second.storage_key))
+  await saveBuckets([east])
+  assert.deepEqual(
+    (await f.app.inject({ method: 'GET', url: second.url })).rawPayload,
+    png,
+  )
+  for (const image of [second, third, fourth]) {
+    const removed = await f.request(
+      'DELETE',
+      '/api/admin/media/' + image.id,
+      undefined,
+      f.owner,
+    )
+    assert.equal(removed.statusCode, 200, removed.body)
+  }
+  assert.equal(objects.size, 0)
+})
+
+test('same bucket name on different endpoints is valid; aliases and credential reuse across destinations are rejected', async () => {
+  await clear()
+  const a = destination('photos')
+  const b = destination('photos', { endpoint: endpoint + '/provider-b' })
+  await saveBuckets([a, b])
+  const [saved] = (await overview()).buckets
+  await saveBuckets(
+    [a, { ...a, endpoint: endpoint + '/', prefix: 'alias/' }],
+    {},
+    400,
+  )
+  await saveBuckets([{ ...saved, endpoint: endpoint + '/changed' }], {}, 400)
+  await saveBuckets([{ ...saved, bucket: 'new' }], {}, 400)
+  await saveBuckets([], {}, 400)
+  assert.equal((await overview()).buckets.length, 2)
+  await saveBuckets([], { preference: 'local' })
+})
+
+test('an outage can use the next available bucket; failed writes roll back full-bucket recycling', async () => {
+  await clear()
+  await saveBuckets([destination('unavailable'), destination('healthy')])
+  const original = (await upload()).json()
+  assert.ok(objects.has('/healthy/forum/' + original.storage_key))
+  await saveBuckets([destination('healthy')])
+  failUploads = true
+  try {
+    const failed = await upload()
+    assert.equal(failed.statusCode, 502, failed.body)
+    assert.equal(objects.size, 1)
+    assert.deepEqual(
+      (await f.app.inject({ method: 'GET', url: original.url })).rawPayload,
+      png,
+    )
+    assert.equal((await f.query('SELECT * FROM storage_deletions')).rowCount, 0)
+    assert.equal(
+      (await f.query('SELECT id FROM media_assets')).rows[0].id,
+      original.id,
+    )
+  } finally {
+    failUploads = false
+    await saveBuckets([], { preference: 'local' })
+  }
+})
+
+test('failed physical deletion stays charged only to its bucket and cannot block cleanup elsewhere', async () => {
+  await clear()
+  await saveBuckets([destination('slow'), destination('fast')])
+  const first = (await upload()).json()
+  const second = (await upload()).json()
+  failDeletes.add('/slow/forum/' + first.storage_key)
+  try {
+    for (const image of [first, second]) {
+      const response = await f.request(
+        'DELETE',
+        '/api/admin/media/' + image.id,
+        undefined,
+        f.owner,
+      )
+      assert.equal(response.statusCode, 200, response.body)
+    }
+    assert.equal(objects.size, 1)
+    assert.deepEqual(
+      (await overview()).status.buckets.map((b) => b.usedBytes),
+      [png.length, 0],
+    )
+  } finally {
+    failDeletes.clear()
+    const { flushStorageDeletions } = await import('../src/storage.ts')
+    await flushStorageDeletions(f.uploadRoot)
+    await saveBuckets([], { preference: 'local' })
+  }
+  assert.equal(objects.size, 0)
+})
+
+test('disk inventory is optional, shares the management guard and coalesces concurrent requests', async () => {
+  const fast = (await f.request('GET', '/api/admin/storage?disks=0', undefined, f.owner)).json()
+  assert.ok(fast.status.local.capacityBytes > 0)
+  assert.equal(fast.status.disks, undefined)
+  assert.equal(fast.status.serverFreeBytes, undefined)
+  const path = '/api/admin/storage/disks'
+  const other = f.managers.find((m) => m.permission === 'settings.manage')
+  assert.equal((await f.request('GET', path, undefined, other)).statusCode, 403)
+  const full = await overview()
+  const inventory = (await f.request('GET', path, undefined, f.owner)).json()
+  assert.ok(inventory.disks.some((disk) => disk.uploadDisk))
+  assert.deepEqual(inventory.disks.map((disk) => disk.name), full.status.disks.map((disk) => disk.name))
+  assert.equal(inventory.serverFreeBytes, inventory.disks.reduce((sum, disk) => sum + disk.freeBytes, 0))
+  const { serverDisks } = await import('../src/storage.ts')
+  const first = serverDisks(f.uploadRoot)
+  assert.equal(first, serverDisks(f.uploadRoot))
+  await first
+  assert.equal(first, serverDisks(f.uploadRoot))
+})
+
+test('a failed multi-image transaction never retires another image from its own batch', async () => {
+  await clear()
+  await saveBuckets([destination('limited')])
+  const { withStorageWrite } = await import('../src/storage.ts')
+  const source = { path: join(f.uploadRoot, '..', 'batch.png'), bytes: png.length }
+  await writeFile(source.path, png)
+  await assert.rejects(
+    withStorageWrite(f.uploadRoot, async (client, store) => {
+      const first = await store('draft-1.png', source, 'image/png')
+      await client.query(
+        `INSERT INTO media_assets(storage_key,original_name,mime_type,byte_size,storage_backend,storage_location)
+          VALUES('draft-1.png','sample','image/png',$1,'s3',$2)`,
+        [png.length, first.storage_location],
+      )
+      await store('draft-2.png', source, 'image/png')
+    }),
+    { statusCode: 507 },
+  )
+  assert.equal(objects.size, 0)
+  assert.equal((await f.query('SELECT * FROM media_assets')).rowCount, 0)
+  await saveBuckets([], { preference: 'local' })
 })

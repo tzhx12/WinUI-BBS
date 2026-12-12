@@ -50,8 +50,9 @@ async function start() {
   await registerRequestSecurity(app)
   await mkdir(uploadRoot, { recursive: true })
   await runMigrations()
+  const webOrigin = process.env.WEB_ORIGIN?.trim() || undefined
   await app.register(cors, {
-    origin: process.env.WEB_ORIGIN ?? 'http://localhost:5173',
+    origin: webOrigin ?? 'http://localhost:5173',
   })
   await app.register(jwt, { secret })
   await app.register(multipart, {
@@ -59,11 +60,14 @@ async function start() {
   })
   await app.register(fastifyStatic, { root: uploadRoot, prefix: '/uploads/' })
 
-  app.get('/api/health', async () => ({
-    status: 'ok',
-    database: 'postgresql',
-    version: currentVersion,
-  }))
+  app.get('/api/health', async (_request, reply) => {
+    try {
+      await query('SELECT 1')
+      return { status: 'ok', database: 'postgresql', version: currentVersion }
+    } catch {
+      return reply.code(503).send({ status: 'error', database: 'unavailable', version: currentVersion })
+    }
+  })
   await registerSetupRoutes(app)
   await registerAuthRoutes(app)
   await registerForumRoutes(app, uploadRoot)
@@ -115,7 +119,7 @@ async function start() {
     const socket = app.server.address()
     const boundPort = socket && typeof socket !== 'string' ? socket.port : port
     const origin =
-      process.env.WEB_ORIGIN ??
+      webOrigin ??
       (process.env.FORUM_WEB_ROOT ? `http://127.0.0.1:${boundPort}` : address)
     app.log.info(
       { setupPath: entry, setupUrl: `${origin}${entry}` },

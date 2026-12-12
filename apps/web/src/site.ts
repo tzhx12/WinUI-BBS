@@ -1,4 +1,4 @@
-import { inject, reactive, ref, watch, type InjectionKey } from 'vue'
+import { computed, inject, reactive, ref, watch, type InjectionKey } from 'vue'
 import { api, ApiError } from './api'
 import type { BackgroundHeight, Category, User } from './types'
 import { projectInfo } from './projectInfo'
@@ -58,6 +58,12 @@ export const adminNavigationGroups = [
   },
 ]
 
+type ThemePreference = 'light' | 'dark' | 'system'
+function readTheme(): ThemePreference {
+  const value = localStorage.getItem('forum-theme')
+  return value === 'dark' || value === 'system' ? value : 'light'
+}
+
 export function createSite() {
   const token = ref<string | null>(localStorage.getItem('forum-token'))
   const user = ref<User | null>(null)
@@ -98,13 +104,33 @@ export function createSite() {
     },
     turnstile: { enabled: false, siteKey: '' },
   })
-  const theme = ref<'light' | 'dark'>((localStorage.getItem('forum-theme') as 'light' | 'dark') || 'light')
+  const themePreference = ref<ThemePreference>(readTheme())
+  const systemDark = ref(false)
+  watch(
+    themePreference,
+    (mode, _, cleanup) => {
+      if (mode !== 'system') return
+      const media = window.matchMedia('(prefers-color-scheme: dark)')
+      const sync = () => {
+        systemDark.value = media.matches
+      }
+      sync()
+      media.addEventListener('change', sync)
+      cleanup(() => media.removeEventListener('change', sync))
+    },
+    { immediate: true, flush: 'sync' },
+  )
+  const theme = computed(() =>
+    themePreference.value === 'system' ? (systemDark.value ? 'dark' : 'light') : themePreference.value,
+  )
   const compactNavigation = ref(localStorage.getItem('forum-compact-navigation') === 'true')
   const fontScale = ref(Number(localStorage.getItem('forum-font-scale') || 100))
   const accent = ref(localStorage.getItem('forum-accent') || 'blue')
   const authOpen = ref(false)
   const unreadCount = ref(0)
   let userRequestVersion = 0
+  let unreadVersion = 0
+  let categoryVersion = 0
   const notification = ref('')
   const confirmation = reactive({ open: false, title: '', message: '', action: '确认' })
   watch(
@@ -122,7 +148,7 @@ export function createSite() {
   let notificationTimer: ReturnType<typeof setTimeout>
 
   function loadAppearance() {
-    theme.value = (localStorage.getItem('forum-theme') as 'light' | 'dark') || 'light'
+    themePreference.value = readTheme()
     compactNavigation.value = localStorage.getItem('forum-compact-navigation') === 'true'
     fontScale.value = Number(localStorage.getItem('forum-font-scale') || 100)
     accent.value = localStorage.getItem('forum-accent') || 'blue'
@@ -159,10 +185,13 @@ export function createSite() {
   }
 
   async function loadCategories() {
-    categories.value = await api<Category[]>('/api/categories', { token: token.value })
+    const version = ++categoryVersion
+    const result = await api<Category[]>('/api/categories')
+    if (version === categoryVersion) categories.value = result
   }
 
   async function refreshUnread() {
+    const version = ++unreadVersion
     if (!token.value || !user.value) {
       unreadCount.value = 0
       return
@@ -170,7 +199,7 @@ export function createSite() {
     const currentToken = token.value
     try {
       const result = await api<{ count: number }>('/api/me/notifications/unread', { token: currentToken })
-      if (token.value === currentToken) unreadCount.value = result.count
+      if (version === unreadVersion && token.value === currentToken) unreadCount.value = result.count
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 401) throw error
       if (token.value === currentToken) signOut(false)
@@ -213,10 +242,8 @@ export function createSite() {
         turnstile_site_key: string
         content_limits: typeof settings.contentLimits
       }>('/api/site'),
-      (async () => {
-        await refreshUser()
-        await loadCategories()
-      })(),
+      refreshUser(),
+      loadCategories(),
     ])
     updateSettings({
       title: value.site_title,
@@ -252,9 +279,13 @@ export function createSite() {
     if (showMessage) notify('已退出登录')
   }
 
+  function setTheme(value: ThemePreference) {
+    themePreference.value = value
+    localStorage.setItem('forum-theme', value)
+  }
+
   function toggleTheme() {
-    theme.value = theme.value === 'light' ? 'dark' : 'light'
-    localStorage.setItem('forum-theme', theme.value)
+    setTheme(theme.value === 'light' ? 'dark' : 'light')
   }
 
   function confirm(title: string, message: string, action = '确认') {
@@ -291,6 +322,8 @@ export function createSite() {
     loadCategories,
     signOut,
     updateSettings,
+    themePreference,
+    setTheme,
     toggleTheme,
     confirm,
     finishConfirmation,

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-[![Version 1.1.0](https://img.shields.io/badge/version-1.1.0-0078D4)](package.json)
+[![Version 1.2.0](https://img.shields.io/badge/version-1.2.0-0078D4)](package.json)
 [![Docs](https://img.shields.io/badge/docs-VitePress-0067C0)](https://tzhx12.github.io/WinUI-BBS/)
 [![GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-2d7d46)](LICENSE)
 
@@ -12,7 +12,7 @@ An open-source discussion forum with a **WinUI-style interface**, built with Vue
 
 Read [Secure deployment](docs/security.en.md) before exposing the site publicly, including session secrets, HTTPS and trusted proxies.
 
-[1.1.0 release notes](docs/release-1.1.0.md) (Chinese)
+[1.2.0 release notes](docs/release-1.2.0.md) (Chinese)
 
 ## Features
 
@@ -32,7 +32,7 @@ Administrators can require review site-wide or by category, grant group-based ex
 
 Users and administrators can manage images, personal emoji packs, a community pack and the site icon. Remote emoji support search, previews, static/GIF imports and inline insertion.
 
-Local and S3-compatible storage support capacity monitoring, automatic switching, low-space alerts and cleanup of the oldest ordinary images. Emoji packs, avatars and the site icon are protected from automatic cleanup. Administrators can configure quotas, storage priority and cleanup batches. Regular uploads can continue while remote emoji download; the shared cache is committed after those downloads finish.
+Combine local storage with ordered S3-compatible buckets from multiple providers. Each bucket has its own connection test, access mode, quota and low-space alert. Emoji packs, avatars and the site icon are protected from automatic cleanup. Administrators can configure quotas, storage priority and cleanup batches. Regular uploads can continue while remote emoji download; the shared cache is committed after those downloads finish.
 
 ### Appearance and cross-platform UI
 

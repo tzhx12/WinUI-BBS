@@ -22,13 +22,14 @@ async function scanMatchingPosts(
   category: string | undefined,
   keyword: string,
   sort: 'latest' | 'popular',
+  requestedPage: number,
+  pageSize: number,
   maxMatches: number,
-  batchSize = 60,
-  maxBatches = 20,
+  batchSize: number,
 ) {
   const needle = keyword.toLocaleLowerCase()
   const escaped = keyword.replace(/[\\%_]/g, '\\$&')
-  const posts: Omit<SearchPost, 'search_cursor_created_at'>[] = []
+  const ids: string[] = []
   const replies = 'p.reply_count'
   const keys = `p.is_pinned, ${sort === 'popular' ? `${replies}, ` : ''}p.created_at, p.id`
   const order = `p.is_pinned DESC, ${sort === 'popular' ? `${replies} DESC, ` : ''}p.created_at DESC, p.id DESC`
@@ -37,7 +38,7 @@ async function scanMatchingPosts(
   return inTransaction(async (client) => {
     // All batches must see the same ordering while posts and reply counts change.
     await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-    for (let batch = 0; batch < maxBatches && posts.length < maxMatches; batch++) {
+    for (let batch = 0; batch < 20 && ids.length < maxMatches; batch++) {
       const values: unknown[] = [readerLevel, category ?? null, escaped]
       let after = ''
       if (cursor) {
@@ -48,8 +49,8 @@ async function scanMatchingPosts(
         after = `AND (${keys}) < ($4::boolean, ${sort === 'popular' ? '$5::bigint, ' : ''}$${values.length - 1}::timestamptz, $${values.length}::uuid)`
       }
       const result = await client.query<SearchPost>(
-        `SELECT ${postFeedColumns}, p.created_at::text AS search_cursor_created_at
-       FROM posts p JOIN categories c ON c.id = p.category_id JOIN users u ON u.uid = p.author_uid
+        `SELECT p.id,p.title,p.body,p.is_pinned,p.reply_count,p.created_at::text AS search_cursor_created_at
+       FROM posts p JOIN categories c ON c.id = p.category_id
        WHERE p.status = 'published' AND p.deleted_at IS NULL AND p.minimum_reader_level <= $1
          AND c.minimum_reader_level <= $1
          AND ($2::bigint IS NULL OR c.id = $2)
@@ -59,17 +60,32 @@ async function scanMatchingPosts(
         values,
       )
       for (const row of result.rows) {
-        const { search_cursor_created_at: _cursor, ...post } = row
-        post.body = visibleBody(post.body)
-        if (`${post.title} ${JSON.stringify(post.body)}`.toLocaleLowerCase().includes(needle)) {
-          posts.push(post)
-          if (posts.length === maxMatches) break
+        // Only retain IDs: the matching set can contain up to 1,000 large bodies.
+        if (
+          row.title.toLocaleLowerCase().includes(needle) ||
+          `${row.title} ${JSON.stringify(visibleBody(row.body))}`.toLocaleLowerCase().includes(needle)
+        ) {
+          ids.push(row.id)
+          if (ids.length === maxMatches) break
         }
       }
       if (result.rows.length < batchSize) break
       cursor = result.rows.at(-1)
     }
-    return posts
+    const total = ids.length
+    const totalPages = Math.max(1, Math.ceil(total / pageSize))
+    const page = Math.min(requestedPage, totalPages)
+    const start = (page - 1) * pageSize
+    const result = await client.query<{ body: SearchPost['body'] }>(
+      `SELECT ${postFeedColumns}
+       FROM unnest($1::uuid[]) WITH ORDINALITY matched(id,position)
+       JOIN posts p ON p.id=matched.id
+       JOIN categories c ON c.id=p.category_id JOIN users u ON u.uid=p.author_uid
+       ORDER BY matched.position`,
+      [ids.slice(start, start + pageSize)],
+    )
+    const posts = result.rows.map((post) => ({ ...post, body: visibleBody(post.body) }))
+    return { posts, page, pageSize, total, totalPages }
   })
 }
 
@@ -79,7 +95,7 @@ export async function searchPosts(
   keyword: string,
   sort: 'latest' | 'popular',
 ) {
-  return scanMatchingPosts(readerLevel, category, keyword, sort, 60, 60, 20)
+  return (await scanMatchingPosts(readerLevel, category, keyword, sort, 1, 60, 60, 60)).posts
 }
 
 export async function searchPostsPage(
@@ -89,20 +105,6 @@ export async function searchPostsPage(
   sort: 'latest' | 'popular',
   requestedPage: number,
 ) {
-  const [limits, matches] = await Promise.all([
-    contentLimits(),
-    scanMatchingPosts(readerLevel, category, keyword, sort, 1000, 100, 20),
-  ])
-  const pageSize = limits.postsPerPage
-  const total = matches.length
-  const totalPages = Math.max(1, Math.ceil(total / pageSize))
-  const page = Math.min(Math.max(1, requestedPage), totalPages)
-  const start = (page - 1) * pageSize
-  return {
-    posts: matches.slice(start, start + pageSize),
-    page,
-    pageSize,
-    total,
-    totalPages,
-  }
+  const { postsPerPage } = await contentLimits()
+  return scanMatchingPosts(readerLevel, category, keyword, sort, requestedPage, postsPerPage, 1000, 100)
 }

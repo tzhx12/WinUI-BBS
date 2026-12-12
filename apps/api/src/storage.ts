@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
-import { statfs, unlink, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { copyFile, link, readFile, statfs, unlink } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
@@ -12,107 +13,24 @@ import {
   DeleteObjectCommand,
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import type { Pool, PoolClient } from 'pg'
-import { z } from 'zod'
+import type { PoolClient } from 'pg'
 import { pool, query, inTransaction } from './db.js'
-import { readSettings } from './settings.js'
-import { encryptStorageSecret, decryptStorageSecret } from './secrets.js'
+import { decryptStorageSecret } from './secrets.js'
 import { replaceDeletedImages } from './media.js'
+import {
+  bucketKey,
+  locationIds,
+  readStorageSettings,
+  storageError,
+  type StorageSettings,
+  type S3Settings,
+} from './storageSettings.js'
 
-const storageError = (message: string, statusCode = 503) =>
-  Object.assign(new Error(message), { statusCode })
-const bytes = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
-const s3Schema = z.object({
-  enabled: z.boolean(),
-  endpoint: z.union([z.url({ protocol: /^https?$/ }), z.literal('')]),
-  region: z.string().trim().min(1).max(80),
-  bucket: z.string().trim().max(255),
-  prefix: z
-    .string()
-    .max(255)
-    .regex(/^[\w./-]*$/),
-  accessKeyId: z.string().trim().max(500),
-  secretAccessKey: z.string().max(2000),
-  capacityBytes: bytes,
-  forcePathStyle: z.boolean(),
-  accessMode: z.enum(['proxy', 'presigned', 'public']),
-  publicBaseUrl: z.union([
-    z
-      .url({ protocol: /^https?$/ })
-      .max(2048)
-      .refine((value) => {
-        const url = URL.parse(value)
-        return Boolean(
-          url &&
-          !url.username &&
-          !url.password &&
-          !value.includes('?') &&
-          !value.includes('#'),
-        )
-      }),
-    z.literal(''),
-  ]),
-})
-export const storageSchema = z.object({
-  localMaxBytes: bytes,
-  preference: z.enum(['local', 's3']),
-  recycleBytes: bytes.min(1),
-  // Older callers can keep saving their original settings without resetting access mode.
-  s3: s3Schema.partial({ accessMode: true, publicBaseUrl: true }),
-})
-export type StorageSettings = Omit<z.infer<typeof storageSchema>, 's3'> & {
-  s3: z.infer<typeof s3Schema>
-}
-type S3Settings = StorageSettings['s3']
 export type StoredFile = {
   storage_key: string
   byte_size: string | number
   storage_backend: 'local' | 's3'
   storage_location: { id: string; key: string } | null
-}
-export async function readStorageSettings() {
-  return (await readSettings(['media_storage']))
-    .media_storage as StorageSettings
-}
-export function publicStorageSettings(value: StorageSettings) {
-  return {
-    ...value,
-    s3: {
-      ...value.s3,
-      accessKeyId: '',
-      secretAccessKey: '',
-      hasCredentials: Boolean(value.s3.accessKeyId && value.s3.secretAccessKey),
-    },
-  }
-}
-export async function mergeStorageSettings(
-  value: z.infer<typeof storageSchema>,
-  previous: StorageSettings,
-) {
-  const s3 = {
-    ...previous.s3,
-    ...value.s3,
-    accessKeyId: value.s3.accessKeyId
-      ? encryptStorageSecret(value.s3.accessKeyId)
-      : previous.s3.accessKeyId,
-    secretAccessKey: value.s3.secretAccessKey
-      ? encryptStorageSecret(value.s3.secretAccessKey)
-      : previous.s3.secretAccessKey,
-  }
-  if (
-    s3.enabled &&
-    (!s3.endpoint ||
-      !s3.bucket ||
-      !s3.accessKeyId ||
-      !s3.secretAccessKey ||
-      !s3.capacityBytes)
-  )
-    throw storageError('启用对象存储需要端点、存储桶、凭据和本站容量配额', 400)
-  if (value.preference === 's3' && !s3.enabled)
-    throw storageError('请先启用对象存储，或选择优先使用本地存储', 400)
-  if (s3.accessMode === 'public' && !s3.publicBaseUrl)
-    throw storageError('使用自定义域名公开访问时，请填写公开访问地址', 400)
-  return { ...value, s3 }
 }
 function s3Client(config: S3Settings) {
   return new S3Client({
@@ -127,10 +45,7 @@ function s3Client(config: S3Settings) {
     requestHandler: { connectionTimeout: 10000, requestTimeout: 30000 },
   })
 }
-async function withS3<T>(
-  config: S3Settings,
-  action: (client: S3Client) => Promise<T>,
-) {
+async function withS3<T>(config: S3Settings, action: (client: S3Client) => Promise<T>) {
   const client = s3Client(config)
   try {
     return await action(client)
@@ -139,12 +54,7 @@ async function withS3<T>(
   }
 }
 export async function testObjectStorage(config: S3Settings) {
-  if (
-    !config.endpoint ||
-    !config.bucket ||
-    !config.accessKeyId ||
-    !config.secretAccessKey
-  )
+  if (!config.endpoint || !config.bucket || !config.accessKeyId || !config.secretAccessKey)
     throw storageError('请填写端点、存储桶和凭据', 400)
   // A unique probe verifies read/write/delete permissions without touching existing objects.
   const key = `${config.prefix}.forum-probe-${randomUUID()}`
@@ -159,120 +69,107 @@ export async function testObjectStorage(config: S3Settings) {
         }),
       )
       try {
-        const result = await client.send(
-          new GetObjectCommand({ Bucket: config.bucket, Key: key }),
-        )
+        const result = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }))
         if ((await result.Body?.transformToString()) !== 'forum-storage-check')
           throw new Error('Unexpected probe content')
       } finally {
-        await client.send(
-          new DeleteObjectCommand({ Bucket: config.bucket, Key: key }),
-        )
+        await client.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }))
       }
     })
   } catch {
-    throw storageError(
-      '对象存储读写检查失败，请检查地址、存储桶和读写删除权限',
-      502,
-    )
+    throw storageError('对象存储读写检查失败，请检查地址、存储桶和读写删除权限', 502)
   }
 }
 
-// All writers and settings changes share this cross-process lock, before taking user/post locks.
+// Queue once per process, then take the shared lock without exhausting the
+// connection pool when another instance is uploading a large batch.
+let writer = Promise.resolve()
 export async function withStorageLock<T>(work: () => Promise<T>) {
-  // Waiting uploads must not occupy all pool connections needed by the current writer.
-  let client: PoolClient
-  for (;;) {
-    client = await pool.connect()
-    const locked = await client.query<{ locked: boolean }>(
-      "SELECT pg_try_advisory_lock(hashtext('forum-media-storage')) AS locked",
-    )
-    if (locked.rows[0]!.locked) break
-    client.release()
-    await delay(50)
-  }
+  const previous = writer
+  let done!: () => void
+  writer = new Promise<void>((resolve) => {
+    done = resolve
+  })
+  await previous
   try {
-    return await work()
-  } finally {
-    try {
-      await client.query(
-        "SELECT pg_advisory_unlock(hashtext('forum-media-storage'))",
-      )
-    } catch {
-      // Connection may already be closed; releasing it still returns pool capacity.
-    } finally {
-      client.release()
+    for (;;) {
+      const client = await pool.connect()
+      let destroy = false
+      try {
+        const result = await client.query<{ locked: boolean }>(
+          "SELECT pg_try_advisory_lock(hashtext('forum-media-storage')) AS locked",
+        )
+        if (result.rows[0]!.locked) {
+          try {
+            return await work()
+          } finally {
+            try {
+              await client.query("SELECT pg_advisory_unlock(hashtext('forum-media-storage'))")
+            } catch {
+              destroy = true
+            }
+          }
+        }
+      } finally {
+        client.release(destroy)
+      }
+      await delay(50)
     }
+  } finally {
+    done()
   }
 }
 
-async function localCapacity(
-  root: string,
-  config: StorageSettings,
-  db: Pool | PoolClient = pool,
-) {
-  const disk = await statfs(root)
-  const result = await db.query<{
-    bytes: string
-  }>(`SELECT COALESCE(SUM(byte_size),0)::text AS bytes FROM (
-    SELECT byte_size FROM media_assets WHERE storage_backend='local'
-    UNION ALL SELECT byte_size FROM storage_deletions WHERE storage_backend='local') assets`)
-  const usedBytes = Number(result.rows[0]!.bytes)
-  const diskFreeBytes = disk.bavail * disk.bsize
-  const capacityBytes = Math.min(
-    config.localMaxBytes || Number.MAX_SAFE_INTEGER,
-    usedBytes + diskFreeBytes,
-  )
-  const freeBytes = Math.max(
-    0,
-    Math.min(capacityBytes - usedBytes, diskFreeBytes),
-  )
+function quota(usedBytes: number, capacityBytes: number) {
   return {
-    backend: 'local' as const,
     usedBytes,
     capacityBytes,
-    freeBytes,
-    diskFreeBytes,
-    diskTotalBytes: disk.blocks * disk.bsize,
-    percent: capacityBytes ? (usedBytes / capacityBytes) * 100 : 100,
-    diskPercent: (1 - diskFreeBytes / (disk.blocks * disk.bsize)) * 100,
-  }
-}
-async function objectCapacity(
-  config: S3Settings,
-  db: Pool | PoolClient = pool,
-) {
-  const result = await db.query<{ bytes: string }>(
-    `SELECT COALESCE(SUM(a.byte_size),0)::text AS bytes FROM (
-    SELECT byte_size,storage_location FROM media_assets WHERE storage_backend='s3'
-    UNION ALL SELECT byte_size,storage_location FROM storage_deletions WHERE storage_backend='s3') a
-    JOIN storage_locations l ON l.id=(a.storage_location->>'id')::bigint
-    WHERE l.config->>'endpoint'=$1 AND l.config->>'bucket'=$2`,
-    [config.endpoint, config.bucket],
-  )
-  const usedBytes = Number(result.rows[0]!.bytes)
-  return {
-    backend: 's3' as const,
-    usedBytes,
-    capacityBytes: config.capacityBytes,
-    freeBytes: Math.max(0, config.capacityBytes - usedBytes),
-    percent: config.capacityBytes
-      ? (usedBytes / config.capacityBytes) * 100
-      : 0,
-  }
-}
-async function capacities(
-  root: string,
-  config: StorageSettings,
-  db: Pool | PoolClient = pool,
-) {
-  return {
-    local: await localCapacity(root, config, db),
-    s3: config.s3.enabled ? await objectCapacity(config.s3, db) : null,
+    freeBytes: Math.max(0, capacityBytes - usedBytes),
+    percent: capacityBytes ? (usedBytes / capacityBytes) * 100 : 0,
   }
 }
 
-export async function serverDisks(root: string) {
+// Group before joining locations. A batch of attachments needs one accounting
+// snapshot, not one scan of the entire media library per file or per provider.
+async function capacities(root: string, config: StorageSettings) {
+  const [disk, locations, usage] = await Promise.all([
+    statfs(root),
+    locationIds(),
+    query<{ id: string | null; bytes: string }>(
+      `SELECT storage_location->>'id' AS id, SUM(byte_size)::text AS bytes FROM (
+        SELECT byte_size,storage_location FROM media_assets
+        UNION ALL SELECT byte_size,storage_location FROM storage_deletions
+      ) assets GROUP BY 1`,
+    ),
+  ])
+  const used = new Map(usage.rows.map((row) => [row.id, Number(row.bytes)]))
+  const localBytes = used.get(null) ?? 0
+  const diskFreeBytes = disk.bavail * disk.bsize
+  const diskTotalBytes = disk.blocks * disk.bsize
+  const limit = Math.min(config.localMaxBytes || Number.MAX_SAFE_INTEGER, localBytes + diskFreeBytes)
+  const local = {
+    backend: 'local' as const,
+    ...quota(localBytes, limit),
+    diskFreeBytes,
+    diskTotalBytes,
+    diskPercent: diskTotalBytes ? (1 - diskFreeBytes / diskTotalBytes) * 100 : 100,
+  }
+  const buckets = config.buckets.map((bucket) => {
+    const ids = locations.get(bucketKey(bucket)) ?? []
+    const bytes = ids.reduce((sum, id) => sum + (used.get(id) ?? 0), 0)
+    return {
+      backend: 's3' as const,
+      label: bucket.label,
+      bucket: bucket.bucket,
+      endpoint: bucket.endpoint,
+      enabled: bucket.enabled,
+      ...quota(bytes, bucket.capacityBytes),
+    }
+  })
+  return { local, buckets, locations }
+}
+
+async function listDisks(root: string) {
   if (process.platform === 'win32') {
     const { stdout } = await promisify(execFile)(
       'powershell.exe',
@@ -289,9 +186,7 @@ export async function serverDisks(root: string) {
       name: disk.DeviceID as string,
       totalBytes: Number(disk.Size),
       freeBytes: Number(disk.FreeSpace),
-      uploadDisk: root
-        .toLowerCase()
-        .startsWith(String(disk.DeviceID).toLowerCase()),
+      uploadDisk: root.toLowerCase().startsWith(String(disk.DeviceID).toLowerCase()),
     }))
   }
   const { stdout } = await promisify(execFile)('df', ['-Pk'], {
@@ -318,61 +213,73 @@ export async function serverDisks(root: string) {
       uploadDisk: false,
     }))
   const upload = disks
-    .filter(
-      (disk) =>
-        root === disk.name ||
-        root.startsWith(disk.name.replace(/\/$/, '') + '/'),
-    )
+    .filter((disk) => root === disk.name || root.startsWith(disk.name.replace(/\/$/, '') + '/'))
     .sort((a, b) => b.name.length - a.name.length)[0]
   if (upload) upload.uploadDisk = true
   return disks
 }
-export async function storageStatus(root: string) {
-  const config = await readStorageSettings()
-  const state = await capacities(root, config)
-  const disks = await serverDisks(root)
+
+let diskCache: { root: string; until: number; pending: ReturnType<typeof listDisks> } | undefined
+export function serverDisks(root: string) {
+  if (!diskCache || diskCache.root !== root || diskCache.until < Date.now()) {
+    const pending = listDisks(root).catch((error) => {
+      if (diskCache?.pending === pending) diskCache = undefined
+      throw error
+    })
+    diskCache = { root, until: Date.now() + 30_000, pending }
+  }
+  return diskCache.pending
+}
+
+export async function diskInventory(root: string) {
+  const disks = await serverDisks(root).catch(() => [])
+  return { disks, serverFreeBytes: disks.reduce((sum, disk) => sum + disk.freeBytes, 0) }
+}
+
+export async function storageStatus(root: string, config: StorageSettings, includeDisks: boolean) {
+  const [{ local, buckets }, inventory] = await Promise.all([
+    capacities(root, config),
+    includeDisks ? diskInventory(root) : undefined,
+  ])
   return {
-    ...state,
-    disks,
-    serverFreeBytes: disks.reduce((sum, disk) => sum + disk.freeBytes, 0),
-    totalFreeBytes: state.local.freeBytes + (state.s3?.freeBytes || 0),
+    local,
+    buckets,
+    s3: buckets[0]?.enabled ? buckets[0] : null,
+    ...inventory,
+    totalFreeBytes: local.freeBytes + buckets.reduce((sum, b) => sum + (b.enabled ? b.freeBytes : 0), 0),
   }
 }
 
-export async function monitorStorage(root: string) {
-  const config = await readStorageSettings()
-  const state = await capacities(root, config)
+export async function monitorStorage(root: string, settings?: StorageSettings) {
+  const config = settings ?? (await readStorageSettings())
+  const { local, buckets } = await capacities(root, config)
+  const enabled = buckets.filter((b) => b.enabled)
+  const warnings = enabled.length
+    ? enabled.map((b) => ({
+        key: 's3:' + bucketKey(b),
+        name: `对象存储「${b.label || b.bucket}」`,
+        percent: b.percent,
+      }))
+    : [{ key: 'local', name: '本地存储或所在磁盘', percent: Math.max(local.percent, local.diskPercent) }]
+  const full = warnings.filter((b) => b.percent >= 95)
   await inTransaction(async (client) => {
-    // Independent from the writer lock, so a failed upload still leaves its warning delivered.
-    await client.query(
-      "SELECT pg_advisory_xact_lock(hashtext('forum-storage-alerts'))",
-    )
-    for (const backend of ['local', 's3'] as const) {
-      const capacity = state[backend]
-      const percent =
-        backend === 'local'
-          ? Math.max(state.local.percent, state.local.diskPercent)
-          : capacity?.percent || 0
-      const warn =
-        capacity && percent >= 95 && (backend === 's3' || !config.s3.enabled)
-      if (!warn) {
-        await client.query('DELETE FROM storage_alerts WHERE backend=$1', [
-          backend,
-        ])
-        continue
-      }
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('forum-storage-alerts'))")
+    await client.query('DELETE FROM storage_alerts WHERE NOT (backend=ANY($1::text[]))', [
+      full.map((b) => b.key),
+    ])
+    for (const { key, name, percent } of full) {
       const sent = await client.query(
         `INSERT INTO storage_alerts(backend) VALUES($1)
         ON CONFLICT(backend) DO UPDATE SET notified_at=NOW() WHERE storage_alerts.notified_at<NOW()-INTERVAL '24 hours' RETURNING backend`,
-        [backend],
+        [key],
       )
       if (!sent.rowCount) continue
       const notification = await client.query<{ id: string }>(
         `INSERT INTO notifications(title,body,kind)
         VALUES($1,$2,'storage') RETURNING id`,
         [
-          `${backend === 'local' ? '本地' : '对象'}存储空间即将用尽`,
-          `${backend === 'local' ? '本地存储或所在磁盘' : '对象存储的本站配额'}使用率已达到 ${Math.min(100, percent).toFixed(1)}%。请前往管理后台“图床与表情 → 存储设置”清理图片或扩容。所有可用存储都满时，继续上传将按时间从早到晚回收普通图片；表情包、头像和站点图标始终保留。`,
+          `${name.slice(0, 100)}空间即将用尽`,
+          `${name}使用率已达到 ${percent.toFixed(1)}%。请前往管理后台“图床与表情 → 存储设置”清理图片或扩容。所有可用存储都满时，继续上传将按时间从早到晚回收普通图片；表情包、头像和站点图标始终保留。`,
         ],
       )
       await client.query(
@@ -386,13 +293,10 @@ export async function monitorStorage(root: string) {
   })
 }
 
-async function locationConfig(
-  location: NonNullable<StoredFile['storage_location']>,
-) {
-  const result = await query<{ config: S3Settings }>(
-    'SELECT config FROM storage_locations WHERE id=$1',
-    [location.id],
-  )
+async function locationConfig(location: NonNullable<StoredFile['storage_location']>) {
+  const result = await query<{ config: S3Settings }>('SELECT config FROM storage_locations WHERE id=$1', [
+    location.id,
+  ])
   if (!result.rows[0]) throw storageError('找不到此图片的对象存储配置')
   return result.rows[0].config
 }
@@ -415,180 +319,254 @@ export async function deleteStoredFile(root: string, file: StoredFile) {
     }
   }
 }
-export async function queueStorageDeletion(
-  client: PoolClient,
-  file: StoredFile,
-) {
+export async function queueStorageDeletion(client: PoolClient, file: StoredFile) {
   await client.query(
     `INSERT INTO storage_deletions(storage_key,byte_size,storage_backend,storage_location)
     VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
-    [
-      file.storage_key,
-      file.byte_size,
-      file.storage_backend,
-      file.storage_location,
-    ],
+    [file.storage_key, file.byte_size, file.storage_backend, file.storage_location],
   )
 }
-export async function flushStorageDeletions(root: string) {
-  const files = await query<StoredFile>('SELECT * FROM storage_deletions')
+export async function flushStorageDeletions(root: string, keys?: string[]) {
+  const files = await query<StoredFile>(
+    'SELECT * FROM storage_deletions WHERE $1::text[] IS NULL OR storage_key=ANY($1)',
+    [keys ?? null],
+  )
+  // A provider outage must not block cleanup on other providers or turn an
+  // already committed user deletion into a failed request.
+  const unavailable = new Set<string>()
+  const deleted: string[] = []
   for (const file of files.rows) {
-    await deleteStoredFile(root, file)
-    await query('DELETE FROM storage_deletions WHERE storage_key=$1', [
-      file.storage_key,
-    ])
-  }
-}
-
-async function recycleStorage(
-  root: string,
-  backends: Array<'local' | 's3'>,
-  target: number,
-  config: StorageSettings,
-  excluded: string[],
-) {
-  let released = 0
-  while (released < target) {
-    const file = await inTransaction(async (client) => {
-      const candidate = await client.query<StoredFile & { id: string }>(
-        `SELECT m.* FROM media_assets m
-        LEFT JOIN storage_locations l ON l.id=(m.storage_location->>'id')::bigint
-        WHERE m.storage_backend=ANY($1::text[]) AND m.collection='library' AND NOT m.recycle_protected AND NOT m.remote_cached AND m.emoji_pack_id IS NULL
-        AND NOT (m.storage_key=ANY($2::text[]))
-        AND (m.storage_backend='local' OR (l.config->>'endpoint'=$3 AND l.config->>'bucket'=$4))
-        AND NOT EXISTS(SELECT 1 FROM users WHERE avatar_url='/uploads/' || m.storage_key)
-        AND NOT EXISTS(SELECT 1 FROM app_settings WHERE setting_key='site_icon_url' AND setting_value::text LIKE '%' || m.storage_key || '%')
-        ORDER BY m.created_at,m.id LIMIT 1 FOR UPDATE OF m`,
-        [backends, excluded, config.s3.endpoint, config.s3.bucket],
-      )
-      const asset = candidate.rows[0]
-      if (!asset) return null
-      await replaceDeletedImages(client, [asset.storage_key])
-      await queueStorageDeletion(client, asset)
-      await client.query('DELETE FROM media_assets WHERE id=$1', [asset.id])
-      await client.query(
-        `INSERT INTO audit_events(action_key,target_type,target_id,details)
-        VALUES('media.auto_recycle','media',$1,$2)`,
-        [
-          asset.id,
-          JSON.stringify({
-            storageKey: asset.storage_key,
-            bytes: Number(asset.byte_size),
-            backend: asset.storage_backend,
-          }),
-        ],
-      )
-      return asset
-    })
-    if (!file) break
-    await deleteStoredFile(root, file)
-    await query('DELETE FROM storage_deletions WHERE storage_key=$1', [
-      file.storage_key,
-    ])
-    released += Number(file.byte_size)
-  }
-  return released
-}
-
-export async function putStoredFile(
-  root: string,
-  key: string,
-  body: Buffer,
-  mime: string,
-  db: PoolClient,
-  excluded: string[] = [],
-): Promise<StoredFile> {
-  const config = await readStorageSettings()
-  let state = await capacities(root, config, db)
-  const order: Array<'local' | 's3'> =
-    config.preference === 's3' ? ['s3', 'local'] : ['local', 's3']
-  const enabled = order.filter((backend) => state[backend] !== null)
-  let backend = enabled.find((name) => state[name]!.freeBytes >= body.length)
-  if (!backend) {
-    // Reclaim in global upload order, only when all configured backends lack room.
-    const usable = enabled.filter(
-      (name) => state[name]!.capacityBytes >= body.length,
-    )
-    while (usable.length) {
-      const released = await recycleStorage(
-        root,
-        usable,
-        config.recycleBytes,
-        config,
-        excluded,
-      )
-      if (!released) break
-      state = await capacities(root, config, db)
-      backend = enabled.find((name) => state[name]!.freeBytes >= body.length)
-      if (backend) break
-    }
-  }
-  if (!backend)
-    throw storageError(
-      '存储空间已满，且没有足够的可回收普通图片；表情包和头像已保留',
-      507,
-    )
-  if (backend === 'local') {
+    const location = file.storage_location?.id
+    if (location && unavailable.has(location)) continue
     try {
-      await writeFile(resolve(root, key), body, { flag: 'wx' })
-    } catch (error) {
-      if (
-        ['ENOSPC', 'EDQUOT'].includes(
-          (error as NodeJS.ErrnoException).code || '',
-        ) &&
-        config.s3.enabled &&
-        state.s3!.freeBytes >= body.length
-      )
-        backend = 's3'
-      else throw error
+      await deleteStoredFile(root, file)
+    } catch {
+      if (location) unavailable.add(location)
+      console.warn('Storage deletion queued for retry:', file.storage_key)
+      continue
     }
-    if (backend === 'local')
-      return {
-        storage_key: key,
-        byte_size: body.length,
-        storage_backend: 'local',
-        storage_location: null,
-      }
+    deleted.push(file.storage_key)
   }
-  const s3 = config.s3
-  const location = await query<{ id: string }>(
-    "SELECT id FROM storage_locations WHERE config->>'endpoint'=$1 AND config->>'bucket'=$2 LIMIT 1",
-    [s3.endpoint, s3.bucket],
-  )
-  const id =
-    location.rows[0]?.id ||
-    (
-      await query<{ id: string }>(
-        'INSERT INTO storage_locations(config) VALUES($1) RETURNING id',
-        [s3],
-      )
-    ).rows[0]!.id
-  const objectKey = `${s3.prefix}${key}`
-  try {
-    await withS3(s3, (client) =>
-      client.send(
-        new PutObjectCommand({
-          Bucket: s3.bucket,
-          Key: objectKey,
-          Body: body,
-          ContentType: mime,
-        }),
-      ),
+  if (deleted.length)
+    await query('DELETE FROM storage_deletions WHERE storage_key=ANY($1::text[])', [deleted])
+}
+
+type Destination = {
+  bucket?: S3Settings
+  client?: S3Client
+  ids: string[]
+  capacityBytes: number
+  usedBytes: number
+}
+
+async function recycleBatch(
+  client: PoolClient,
+  targets: Destination[],
+  excluded: string[],
+  batchBytes: number,
+) {
+  const locations = new Map(targets.flatMap((target) => target.ids.map((id) => [id, target] as const)))
+  const local = targets.find((target) => !target.bucket)
+  const keys: string[] = []
+  let released = 0
+  while (released < batchBytes) {
+    const candidates = await client.query<StoredFile & { id: string }>(
+      `SELECT id, storage_key, storage_backend, storage_location, byte_size FROM media_assets m
+       WHERE m.collection='library' AND NOT m.recycle_protected AND NOT m.remote_cached AND m.emoji_pack_id IS NULL
+         AND NOT (m.storage_key=ANY($1::text[]))
+         AND (($2 AND m.storage_backend='local') OR (m.storage_location->>'id')=ANY($3::text[]))
+         AND NOT EXISTS(SELECT 1 FROM users WHERE avatar_url='/uploads/' || m.storage_key)
+         AND NOT EXISTS(SELECT 1 FROM app_settings WHERE setting_key='site_icon_url' AND setting_value #>> '{}'='/uploads/' || m.storage_key)
+       ORDER BY m.created_at,m.id LIMIT 100 FOR UPDATE OF m`,
+      [excluded, Boolean(local), [...locations.keys()]],
     )
-  } catch (error) {
-    // Connectivity/permission errors must never trigger eviction of existing images.
-    throw storageError('对象存储上传失败，请稍后重试或联系管理员', 502)
+    if (!candidates.rowCount) break
+    const ids: string[] = []
+    for (const row of candidates.rows) {
+      const target = row.storage_location ? locations.get(row.storage_location.id) : local
+      target!.usedBytes -= Number(row.byte_size)
+      released += Number(row.byte_size)
+      ids.push(row.id)
+      keys.push(row.storage_key)
+      if (released >= batchBytes) break
+    }
+    await client.query(
+      `WITH removed AS (
+          DELETE FROM media_assets WHERE id=ANY($1::uuid[]) RETURNING *
+        ), queued AS (
+          INSERT INTO storage_deletions(storage_key,byte_size,storage_backend,storage_location)
+          SELECT storage_key,byte_size,storage_backend,storage_location FROM removed
+        )
+        INSERT INTO audit_events(action_key,target_type,target_id,details)
+        SELECT 'media.auto_recycle','media',id::text,jsonb_build_object(
+          'storageKey',storage_key,'bytes',byte_size,'backend',storage_backend) FROM removed`,
+      [ids],
+    )
+    if (candidates.rows.length < 100) break
   }
-  return {
-    storage_key: key,
-    byte_size: body.length,
-    storage_backend: 's3',
-    storage_location: { id, key: objectKey },
+  await replaceDeletedImages(client, keys)
+  return keys
+}
+
+async function ensureLocation(target: Destination) {
+  const bucket = target.bucket!
+  // Persist the location independently: a failed submission still needs the
+  // destination for its compensating delete after the transaction rolls back.
+  if (!target.ids.length) {
+    const result = await query<{ id: string }>(
+      'INSERT INTO storage_locations(config) VALUES($1) RETURNING id',
+      [bucket],
+    )
+    target.ids.push(result.rows[0]!.id)
   }
 }
 
-export async function getObjectFile(file: StoredFile) {
-  const config = await locationConfig(file.storage_location!)
+async function writeObject(target: Destination, key: string, body: Buffer, mime: string) {
+  const bucket = target.bucket!
+  const objectKey = `${bucket.prefix}${key}`
+  target.client ??= s3Client(bucket)
+  await target.client.send(
+    new PutObjectCommand({
+      Bucket: bucket.bucket,
+      Key: objectKey,
+      Body: body,
+      ContentType: mime,
+    }),
+  )
+  return { id: target.ids[0]!, key: objectKey }
+}
+
+type StagedImage = { path: string; bytes: number }
+type Store = (key: string, source: StagedImage, mime: string) => Promise<StoredFile>
+
+async function publishLocal(source: string, destination: string) {
+  // The staged file is immutable. Linking it needs no second file-sized buffer
+  // or second copy on the upload disk. Staging is unlinked by the caller.
+  try {
+    await link(source, destination)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (!['EXDEV', 'ENOTSUP', 'EPERM', 'ENOSYS', 'EACCES'].includes(code ?? '')) throw error
+    await copyFile(source, destination, constants.COPYFILE_EXCL)
+  }
+}
+
+// The metadata, replacement of old references, recycle queue and the caller's
+// post/reply are one transaction. No old file is removed until it commits.
+export async function withStorageWrite<T>(
+  root: string,
+  work: (client: PoolClient, store: Store) => Promise<T>,
+  excluded: string[] = [],
+) {
+  return withStorageLock(async () => {
+    const config = await readStorageSettings()
+    const state = await capacities(root, config)
+    const local: Destination = {
+      usedBytes: state.local.usedBytes,
+      capacityBytes: config.localMaxBytes || Number.MAX_SAFE_INTEGER,
+      ids: [],
+    }
+    const objects: Destination[] = []
+    for (const [index, bucket] of config.buckets.entries()) {
+      if (!bucket.enabled) continue
+      objects.push({
+        bucket,
+        ids: state.locations.get(bucketKey(bucket)) ?? [],
+        usedBytes: state.buckets[index]!.usedBytes,
+        capacityBytes: bucket.capacityBytes,
+      })
+    }
+    const targets = config.preference === 's3' ? [...objects, local] : [local, ...objects]
+    const files: StoredFile[] = []
+    const recycled: string[] = []
+    const unavailable = new Set<Destination>()
+    let result: T
+    try {
+      result = await inTransaction(async (client) => {
+        const store: Store = async (key, source, mime) => {
+          const { bytes } = source
+          const fits = (target: Destination) => target.usedBytes + bytes <= target.capacityBytes
+          let body: Buffer | undefined
+          // Never delete old files to work around a connectivity/permission error.
+          while (!targets.some(fits) && !unavailable.size) {
+            const usable = targets.filter((t) => t.capacityBytes >= bytes)
+            if (!usable.length) break
+            const keys = await recycleBatch(
+              client,
+              usable,
+              [...excluded, ...files.map((file) => file.storage_key)],
+              config.recycleBytes,
+            )
+            if (!keys.length) break
+            recycled.push(...keys)
+          }
+          for (const target of targets) {
+            if (!fits(target) || unavailable.has(target)) continue
+            let location: StoredFile['storage_location'] = null
+            if (target.bucket) {
+              await ensureLocation(target)
+              body ??= await readFile(source.path)
+              try {
+                location = await writeObject(target, key, body, mime)
+              } catch {
+                unavailable.add(target)
+                continue
+              }
+            } else {
+              // Local fallback is for quota exhaustion, not a failed S3 request.
+              if (objects.some((b) => unavailable.has(b))) break
+              try {
+                await publishLocal(source.path, resolve(root, key))
+              } catch (error) {
+                const code = (error as NodeJS.ErrnoException).code
+                if (code !== 'ENOSPC' && code !== 'EDQUOT') throw error
+                unavailable.add(target)
+                continue
+              }
+            }
+            target.usedBytes += bytes
+            const stored: StoredFile = {
+              storage_key: key,
+              byte_size: bytes,
+              storage_backend: location ? 's3' : 'local',
+              storage_location: location,
+            }
+            files.push(stored)
+            return stored
+          }
+          if (objects.some((b) => unavailable.has(b)))
+            throw storageError('对象存储上传失败，请稍后重试或联系管理员', 502)
+          throw storageError('存储空间不足，请清理普通图片或扩容；表情包和头像已保留', 507)
+        }
+        return work(client, store)
+      })
+    } catch (error) {
+      recycled.length = 0 // Rolled back with the caller's transaction.
+      // Retain failed compensating deletes for the maintenance worker.
+      if (files.length) {
+        await inTransaction(async (client) => {
+          for (const file of files) await queueStorageDeletion(client, file)
+        })
+        await flushStorageDeletions(
+          root,
+          files.map((file) => file.storage_key),
+        )
+      }
+      throw error
+    } finally {
+      // A notification failure must not make the client retry a committed upload.
+      for (const target of objects) target.client?.destroy()
+      if (recycled.length)
+        await flushStorageDeletions(root, recycled).catch(() =>
+          console.warn('Recycled files queued for retry'),
+        )
+      await monitorStorage(root, config).catch(() => console.warn('Storage capacity check failed'))
+    }
+    return result
+  })
+}
+
+export async function getObjectFile(file: StoredFile, config: S3Settings) {
   const client = s3Client(config)
   try {
     const result = await client.send(
@@ -606,11 +584,7 @@ export async function getObjectFile(file: StoredFile) {
   }
 }
 
-export async function objectAccessUrl(
-  file: StoredFile,
-  method: 'GET' | 'HEAD',
-) {
-  const config = await locationConfig(file.storage_location!)
+export async function objectAccessUrl(file: StoredFile, method: 'GET' | 'HEAD', config: S3Settings) {
   const key = file.storage_location!.key
   if (config.accessMode === 'public') {
     const url = new URL(config.publicBaseUrl)
@@ -622,9 +596,7 @@ export async function objectAccessUrl(
       const input = { Bucket: config.bucket, Key: key }
       return getSignedUrl(
         client,
-        method === 'HEAD'
-          ? new HeadObjectCommand(input)
-          : new GetObjectCommand(input),
+        method === 'HEAD' ? new HeadObjectCommand(input) : new GetObjectCommand(input),
         { expiresIn: 15 * 60 },
       )
     })

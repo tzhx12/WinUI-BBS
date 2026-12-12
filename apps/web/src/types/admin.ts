@@ -106,20 +106,22 @@ export interface StorageSettings {
   localMaxBytes: number
   preference: 'local' | 's3'
   recycleBytes: number
-  s3: {
-    enabled: boolean
-    endpoint: string
-    region: string
-    bucket: string
-    prefix: string
-    accessKeyId: string
-    secretAccessKey: string
-    hasCredentials?: boolean
-    capacityBytes: number
-    forcePathStyle: boolean
-    accessMode: 'proxy' | 'presigned' | 'public'
-    publicBaseUrl: string
-  }
+  revision: string
+}
+export interface StorageBucket {
+  label: string
+  enabled: boolean
+  endpoint: string
+  region: string
+  bucket: string
+  prefix: string
+  accessKeyId: string
+  secretAccessKey: string
+  hasCredentials?: boolean
+  capacityBytes: number
+  forcePathStyle: boolean
+  accessMode: 'proxy' | 'presigned' | 'public'
+  publicBaseUrl: string
 }
 export interface StorageCapacity {
   backend: 'local' | 's3'
@@ -128,13 +130,16 @@ export interface StorageCapacity {
   freeBytes: number
   percent: number
 }
+export interface DiskInventory {
+  disks: Array<{ name: string; totalBytes: number; freeBytes: number; uploadDisk: boolean }>
+  serverFreeBytes: number
+}
 export interface StorageOverview {
   settings: StorageSettings
+  buckets: StorageBucket[]
   status: {
     local: StorageCapacity
-    s3: StorageCapacity | null
-    disks: Array<{ name: string; totalBytes: number; freeBytes: number; uploadDisk: boolean }>
-    serverFreeBytes: number
+    buckets: (StorageCapacity & Pick<StorageBucket, 'label' | 'bucket' | 'endpoint' | 'enabled'>)[]
     totalFreeBytes: number
   }
 }

@@ -301,6 +301,27 @@ test("uploading replacement site icon and deleting site icon retires old media_a
   assert.equal(remaining.length, 0);
 });
 
+test("a failed site icon update leaves the old icon in place without a new orphan", async () => {
+  const original = await uploadMultipart("/api/admin/site-icon", f.owner);
+  assert.equal(original.statusCode, 201, original.body);
+  await f.query(`CREATE FUNCTION reject_icon() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.setting_key='site_icon_url' THEN RAISE EXCEPTION 'fixture failure'; END IF; RETURN NEW; END $$`);
+  await f.query("CREATE TRIGGER reject_icon BEFORE UPDATE ON app_settings FOR EACH ROW EXECUTE FUNCTION reject_icon()");
+  try {
+    const failed = await uploadMultipart("/api/admin/site-icon", f.owner);
+    assert.equal(failed.statusCode, 500);
+    const assets = await f.query("SELECT id FROM media_assets WHERE collection='site_icon'");
+    assert.deepEqual(assets.rows, [{ id: original.json().id }]);
+    const site = (await f.request("GET", "/api/site")).json();
+    assert.equal(site.site_icon_url, original.json().url);
+    assert.deepEqual((await f.app.inject({ url: site.site_icon_url })).rawPayload, png);
+  } finally {
+    await f.query("DROP TRIGGER reject_icon ON app_settings");
+    await f.query("DROP FUNCTION reject_icon()");
+    await f.request("DELETE", "/api/admin/site-icon", undefined, f.owner);
+  }
+});
+
 test("paginated search endpoint returns bounded PostFeedPage and respects page clamping", async () => {
   const token = "pagedSearchToken2026";
   for (let i = 1; i <= 25; i += 1) {
@@ -357,4 +378,19 @@ test("cookie-less post view bursts from the same IP are throttled while returnin
     ])
   ).rows[0];
   assert.equal(viewsRow.c, 5);
+});
+
+test("concurrent likes toggle in pairs without changing the post view count", async () => {
+  const post = await createPost("并发点赞切换测试");
+  const path = `/api/posts/${post.id}/like`;
+  const toggles = await Promise.all(
+    Array.from({ length: 8 }, () => f.request("POST", path, undefined, f.owner)),
+  );
+  assert.ok(toggles.every((result) => result.statusCode === 200));
+  assert.equal(toggles.filter((result) => result.json().liked).length, 4);
+  const result = await f.query(
+    "SELECT view_count, (SELECT count(*)::int FROM post_likes WHERE post_id=p.id) AS likes FROM posts p WHERE id=$1",
+    [post.id],
+  );
+  assert.deepEqual(result.rows[0], { view_count: 0, likes: 0 });
 });

@@ -173,23 +173,14 @@ export async function registerReplyRoutes(
               if (!root) throw mediaError('主回复不存在', 404)
               if (root.deleted_at && !parsed.data.replyToId)
                 throw mediaError('原回复已删除，请回复现有楼中楼', 409)
-              if (
-                parsed.data.replyToId &&
-                !(
-                  await client.query(
-                    `SELECT 1 FROM replies WHERE id=$1 AND post_id=$2 AND deleted_at IS NULL AND (id=$3 OR parent_reply_id=$3)`,
-                    [parsed.data.replyToId, postId.data, root.id],
-                  )
-                ).rowCount
-              )
-                throw mediaError('回复目标已删除或不在此楼中楼', 404)
               if (parsed.data.replyToId) {
                 const target = await client.query<{ author_uid: string }>(
-                  'SELECT author_uid FROM replies WHERE id=$1 AND deleted_at IS NULL',
-                  [parsed.data.replyToId],
+                  `SELECT author_uid FROM replies WHERE id=$1 AND post_id=$2 AND deleted_at IS NULL AND (id=$3 OR parent_reply_id=$3)`,
+                  [parsed.data.replyToId, postId.data, root.id],
                 )
-                notifyUid = target.rows[0]?.author_uid ?? ''
-              } else notifyUid = root.deleted_at ? '' : (root.author_uid ?? '')
+                if (!target.rowCount) throw mediaError('回复目标已删除或不在此楼中楼', 404)
+                notifyUid = target.rows[0]!.author_uid
+              } else notifyUid = root.author_uid ?? ''
             }
             const created = await client.query(
               `INSERT INTO replies(post_id,author_uid,body,parent_reply_id,reply_to_id) VALUES($1,$2,$3::jsonb,$4,$5) RETURNING id,floor_number,child_number,parent_reply_id`,

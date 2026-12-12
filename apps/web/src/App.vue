@@ -76,21 +76,28 @@ function hasNavigationTag(items: NavigationItem[], tag: string): boolean {
   return items.some((item) => item.Tag === tag || (item.MenuItems && hasNavigationTag(item.MenuItems, tag)))
 }
 
-function categoryItems(parent: string | null): NavigationItem[] {
-  return site.categories.value
-    .filter((item) => item.parent_id === parent)
-    .sort((a, b) => a.sort_order - b.sort_order)
-    .map((item: Category) => ({
+const categoryNavigation = computed(() => {
+  const children = new Map<string | null, Category[]>()
+  for (const item of site.categories.value) {
+    const siblings = children.get(item.parent_id) ?? []
+    siblings.push(item)
+    children.set(item.parent_id, siblings)
+  }
+  // The categories API already orders siblings by sort_order and name.
+  function items(parent: string | null): NavigationItem[] {
+    return (children.get(parent) ?? []).map((item) => ({
       Tag: categoryPath(item),
       Content: item.name,
       Icon: item.icon_image_url
         ? h(ImageIcon, { Source: item.icon_image_url, Width: 20, Height: 20 })
         : item.icon_glyph,
-      MenuItems: categoryItems(item.id),
+      MenuItems: items(item.id),
       InfoBadge:
         item.show_notification && Number(item.post_count) ? { Value: Number(item.post_count) } : null,
     }))
-}
+  }
+  return items(null)
+})
 
 const menuItems = useNavigationItems(() =>
   isAdmin.value
@@ -120,7 +127,7 @@ const menuItems = useNavigationItems(() =>
         { Tag: '/home', Content: '社区首页', Icon: '\ue80f' },
         { Tag: '/popular', Content: '热门讨论', Icon: '\uecad' },
         { Type: 'Header', Content: '板块' },
-        ...categoryItems(null),
+        ...categoryNavigation.value,
         { Type: 'Separator' },
         { Tag: '/groups', Content: '公开用户组', Icon: '\ue716' },
         ...(site.user.value ? [{ Tag: '/account', Content: '用户后台', Icon: '\ue77b' }] : []),
@@ -146,7 +153,10 @@ const footerItems = useNavigationItems(() => [
     ? [{ Tag: '/home', Content: '返回社区', Icon: '\ue72b' }]
     : permittedSections.value.length
       ? [{ Tag: `/admin/${permittedSections.value[0]!.id}`, Content: '管理后台', Icon: '\ue713' }]
-      : [{ Tag: '/appearance', Content: '外观设置', Icon: '\ue771' }]),
+      : []),
+  ...(permittedSections.value.some((item) => item.id === 'appearance')
+    ? []
+    : [{ Tag: '/appearance', Content: '外观设置', Icon: '\ue771' }]),
 ])
 const matchedSelectedNavigation = computed(() => {
   const tag = selectedNavigation.value
@@ -256,12 +266,10 @@ function refreshSession() {
   void (isAdmin.value ? site.refreshUser() : site.refreshUnread()).catch(() => {})
 }
 function refreshVisibleSession() {
-  if (document.visibilityState === 'visible' && isAdmin.value) refreshSession()
+  if (!document.hidden) refreshSession()
 }
 document.addEventListener('visibilitychange', refreshVisibleSession)
-const unreadTimer = setInterval(() => {
-  refreshSession()
-}, 30_000)
+const unreadTimer = setInterval(refreshVisibleSession, 30_000)
 onBeforeUnmount(() => {
   clearInterval(unreadTimer)
   removeAdminGuard()

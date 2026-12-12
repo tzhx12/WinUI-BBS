@@ -264,7 +264,7 @@ export async function registerForumRoutes(
       `SELECT p.id, p.title, p.body, p.minimum_reader_level, p.is_pinned, p.view_count, p.status, p.created_at,
               c.id AS category_id, c.slug AS category_slug, c.name AS category_name, c.accent_color AS category_color,
               u.uid AS author_uid, u.username, u.display_name, u.avatar_url, u.experience, u.level_offset,
-              (SELECT COUNT(*) FROM replies r WHERE r.post_id = p.id AND r.deleted_at IS NULL)::int AS reply_count,
+              p.reply_count,
               (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id)::int AS like_count
        FROM posts p JOIN categories c ON c.id = p.category_id JOIN users u ON u.uid = p.author_uid
        WHERE p.author_uid = $1 AND p.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT 100`,
@@ -393,15 +393,18 @@ export async function registerForumRoutes(
       if (viewCount === null) return reply.code(404).send({ error: '帖子不存在' })
       post.rows[0].view_count = viewCount
     }
-    const likes = await query<{ count: number; liked: boolean }>(
-      'SELECT COUNT(*)::int AS count, COALESCE(bool_or(user_uid=$2::bigint),FALSE) AS liked FROM post_likes WHERE post_id = $1',
-      [id, uid],
-    )
-    const unlocks = await postUnlocks(id, post.rows[0].author_uid, uid)
+    const [likes, unlocks, replies] = await Promise.all([
+      query<{ count: number; liked: boolean }>(
+        'SELECT COUNT(*)::int AS count, COALESCE(bool_or(user_uid=$2::bigint),FALSE) AS liked FROM post_likes WHERE post_id = $1',
+        [id, uid],
+      ),
+      postUnlocks(id, post.rows[0].author_uid, uid),
+      replyPage(request, id),
+    ])
     if (post.rows[0].author_uid !== uid) post.rows[0].body = visibleBody(post.rows[0].body, unlocks)
     return {
       post: post.rows[0],
-      ...(await replyPage(request, id)),
+      ...replies,
       likeCount: likes.rows[0]?.count ?? 0,
       liked: likes.rows[0]?.liked ?? false,
       following: unlocks.follow,
@@ -509,32 +512,22 @@ export async function registerForumRoutes(
     const idParsed = z.uuid().safeParse((request.params as { id: string }).id)
     if (!idParsed.success) return reply.code(400).send({ error: '帖子编号无效' })
     const id = idParsed.data
-    const post = await query<{
-      minimum_reader_level: number
-      category_minimum_reader_level: number
-    }>(
-      `SELECT p.minimum_reader_level, c.minimum_reader_level AS category_minimum_reader_level
-       FROM posts p JOIN categories c ON c.id = p.category_id WHERE p.id = $1 AND p.status IN ('published', 'hidden') AND p.deleted_at IS NULL`,
-      [id],
-    )
-    if (
-      !post.rows[0] ||
-      Math.max(post.rows[0].minimum_reader_level, post.rows[0].category_minimum_reader_level) >
-        (await currentLevel(request.user.uid))
-    ) {
-      return { liked: false }
-    }
-    const result = await query(
-      `DELETE FROM post_likes WHERE post_id = $1 AND user_uid = $2 RETURNING post_id`,
-      [id, request.user.uid],
-    )
-    if (!result.rowCount) {
-      await query('INSERT INTO post_likes (post_id, user_uid) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
-        id,
-        request.user.uid,
-      ])
+    const uid = request.user.uid
+    const level = await currentLevel(uid)
+    return inTransaction(async (client) => {
+      // Two simultaneous toggles must cancel each other, even across API workers.
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))', [id, uid])
+      const post = await client.query(
+        `SELECT 1 FROM posts p JOIN categories c ON c.id=p.category_id
+         WHERE p.id=$1 AND p.status IN ('published','hidden') AND p.deleted_at IS NULL
+           AND p.minimum_reader_level <= $2 AND c.minimum_reader_level <= $2 FOR SHARE OF p`,
+        [id, level],
+      )
+      if (!post.rowCount) return { liked: false }
+      const removed = await client.query('DELETE FROM post_likes WHERE post_id=$1 AND user_uid=$2', [id, uid])
+      if (removed.rowCount) return { liked: false }
+      await client.query('INSERT INTO post_likes (post_id,user_uid) VALUES ($1,$2)', [id, uid])
       return { liked: true }
-    }
-    return { liked: false }
+    })
   })
 }

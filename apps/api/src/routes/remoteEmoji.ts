@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { z } from 'zod'
@@ -12,13 +11,7 @@ import { currentVersion } from '../version.js'
 import { stageFile, withStagingDirectory } from '../staging.js'
 import { fetchRemoteResource, readRemoteJson } from '../remoteFetch.js'
 import { validateStagedImage } from '../images.js'
-import {
-  deleteStoredFile,
-  monitorStorage,
-  putStoredFile,
-  withStorageLock,
-  type StoredFile,
-} from '../storage.js'
+import { withStorageWrite } from '../storage.js'
 
 const remotePackage = z.object({
   id: z.number(),
@@ -53,10 +46,15 @@ function imageUrl(value: string, urlType = 0) {
   return url.href
 }
 async function fetchRemote(url: string, apiUrl: string, signal?: AbortSignal) {
-  return fetchRemoteResource(url, new URL(apiUrl).origin, {
+  return fetchRemoteResource(
+    url,
+    new URL(apiUrl).origin,
+    {
       'User-Agent': `WinUI-BBS/${currentVersion}`,
       Referer: 'https://www.bilibili.com/',
-  }, signal)
+    },
+    signal,
+  )
 }
 async function remoteSettings() {
   const settings = await readSettings(['remote_emoji'])
@@ -127,7 +125,8 @@ export async function registerRemoteEmojiRoutes(app: FastifyInstance, uploadRoot
       data: { all_packages: unknown[] }
     }
     const packages = z
-      .array(remotePackage).max(10000)
+      .array(remotePackage)
+      .max(10000)
       .parse(payload.data.all_packages)
       .filter((item) => item.type !== 4)
     const filtered = packages.filter(
@@ -146,7 +145,9 @@ export async function registerRemoteEmojiRoutes(app: FastifyInstance, uploadRoot
     const remote = await remoteSettings()
     const { id } = request.params as { id: string }
     if (!/^\d+$/.test(id)) throw mediaError('表情包标识无效')
-    const detail = detailSchema.parse(await readRemoteJson(await fetchRemote(endpoint(remote, `info?id=${id}`), remote.apiUrl)))
+    const detail = detailSchema.parse(
+      await readRemoteJson(await fetchRemote(endpoint(remote, `info?id=${id}`), remote.apiUrl)),
+    )
     return {
       id: detail.id,
       name: detail.text,
@@ -188,7 +189,9 @@ export async function registerRemoteEmojiRoutes(app: FastifyInstance, uploadRoot
                 await checkEmojiPackLimit(request.user.uid, client)
               })
             const detail = detailSchema.parse(
-              await readRemoteJson(await fetchRemote(endpoint(remote, `info?id=${parsed.data.remoteId}`), remote.apiUrl)),
+              await readRemoteJson(
+                await fetchRemote(endpoint(remote, `info?id=${parsed.data.remoteId}`), remote.apiUrl),
+              ),
             )
             const emotes = detail.emote.filter(
               (item) => item.type !== 4 && (parsed.data.variant === 'static' || Boolean(item.gif_url)),
@@ -212,7 +215,8 @@ export async function registerRemoteEmojiRoutes(app: FastifyInstance, uploadRoot
                       abort.signal,
                     )
                     totalBytes += asset.bytes
-                    if (totalBytes > 100 * 1024 ** 2) throw mediaError('远端表情包超过 100 MiB，未导入此表情包', 413)
+                    if (totalBytes > 100 * 1024 ** 2)
+                      throw mediaError('远端表情包超过 100 MiB，未导入此表情包', 413)
                     assets[index] = { ...asset, name: item.text }
                   }
                 } catch (error) {
@@ -224,69 +228,56 @@ export async function registerRemoteEmojiRoutes(app: FastifyInstance, uploadRoot
             if (downloadError) throw downloadError
             prepared = { name: detail.text.slice(0, 64), assets }
           }
-          const files: StoredFile[] = []
-          return withStorageLock(async () => {
-            await monitorStorage(uploadRoot)
-            try {
-              const pack = await inTransaction(async (client) => {
-                await client.query('SELECT uid FROM users WHERE uid=$1 FOR UPDATE', [request.user.uid])
-                // Recheck the shared cache after preparation, including other API processes.
-                await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key])
-                const existing = await client.query<Existing>(existingSql, values)
-                if (
-                  !parsed.data.community &&
-                  !existing.rows[0]?.is_community &&
-                  !existing.rows[0]?.subscribed &&
-                  remote.countTowardPackLimit
+          const pack = await withStorageWrite(uploadRoot, async (client, store) => {
+            await client.query('SELECT uid FROM users WHERE uid=$1 FOR UPDATE', [request.user.uid])
+            // Recheck the shared cache after preparation, including other API processes.
+            await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key])
+            const existing = await client.query<Existing>(existingSql, values)
+            if (
+              !parsed.data.community &&
+              !existing.rows[0]?.is_community &&
+              !existing.rows[0]?.subscribed &&
+              remote.countTowardPackLimit
+            )
+              await checkEmojiPackLimit(request.user.uid, client)
+            let packId: string
+            if (existing.rows[0]) packId = existing.rows[0].id
+            else {
+              if (!prepared) throw mediaError('表情包缓存已变更，请重新导入', 409)
+              packId = (
+                await client.query(
+                  'INSERT INTO emoji_packs(name,remote_source,remote_id,variant) VALUES($1,$2,$3,$4) RETURNING id',
+                  [prepared.name, source, String(parsed.data.remoteId), parsed.data.variant],
                 )
-                  await checkEmojiPackLimit(request.user.uid, client)
-                let packId: string
-                if (existing.rows[0]) packId = existing.rows[0].id
-                else {
-                  if (!prepared) throw mediaError('表情包缓存已变更，请重新导入', 409)
-                  packId = (
-                    await client.query(
-                      'INSERT INTO emoji_packs(name,remote_source,remote_id,variant) VALUES($1,$2,$3,$4) RETURNING id',
-                      [prepared.name, source, String(parsed.data.remoteId), parsed.data.variant],
-                    )
-                  ).rows[0].id
-                  for (const asset of prepared.assets) {
-                    const buffer = await readFile(asset.path)
-                    const storageKey = `${randomUUID()}${asset.extension}`
-                    const stored = await putStoredFile(uploadRoot, storageKey, buffer, asset.type, client)
-                    files.push(stored)
-                    await client.query(
-                      `INSERT INTO media_assets(storage_key,original_name,mime_type,byte_size,alt_text,collection,emoji_pack_id,remote_cached,storage_backend,storage_location,recycle_protected)
+              ).rows[0].id
+              for (const asset of prepared.assets) {
+                const storageKey = `${randomUUID()}${asset.extension}`
+                const stored = await store(storageKey, asset, asset.type)
+                await client.query(
+                  `INSERT INTO media_assets(storage_key,original_name,mime_type,byte_size,alt_text,collection,emoji_pack_id,remote_cached,storage_backend,storage_location,recycle_protected)
               VALUES($1,$2,$3,$4,$5,'emoji',$6,TRUE,$7,$8,TRUE)`,
-                      [
-                        storageKey,
-                        `${asset.name}${asset.extension}`,
-                        asset.type,
-                        buffer.byteLength,
-                        asset.name,
-                        packId,
-                        stored.storage_backend,
-                        stored.storage_location,
-                      ],
-                    )
-                  }
-                }
-                if (parsed.data.community) await setCommunityEmojiPack(packId, client)
-                else if (!existing.rows[0]?.is_community)
-                  await client.query(
-                    'INSERT INTO user_emoji_packs(user_uid,pack_id) VALUES($1,$2) ON CONFLICT DO NOTHING',
-                    [request.user.uid, packId],
-                  )
-                return { id: packId }
-              })
-              return reply.code(201).send(pack)
-            } catch (error) {
-              await Promise.all(files.map((file) => deleteStoredFile(uploadRoot, file)))
-              throw error
-            } finally {
-              await monitorStorage(uploadRoot)
+                  [
+                    storageKey,
+                    `${asset.name}${asset.extension}`,
+                    asset.type,
+                    asset.bytes,
+                    asset.name,
+                    packId,
+                    stored.storage_backend,
+                    stored.storage_location,
+                  ],
+                )
+              }
             }
+            if (parsed.data.community) await setCommunityEmojiPack(packId, client)
+            else if (!existing.rows[0]?.is_community)
+              await client.query(
+                'INSERT INTO user_emoji_packs(user_uid,pack_id) VALUES($1,$2) ON CONFLICT DO NOTHING',
+                [request.user.uid, packId],
+              )
+            return { id: packId }
           })
+          return reply.code(201).send(pack)
         }),
       ),
     )

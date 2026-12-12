@@ -84,8 +84,8 @@ async function saveCommunity() {
 }
 function findImages() {
   if (searchQuery.value === search.value.trim()) {
-    page.value = 1
-    void reload()
+    if (page.value === 1) void reload()
+    else page.value = 1
   } else searchQuery.value = search.value.trim()
 }
 const uploadOpen = ref(false),
@@ -416,7 +416,10 @@ async function removePack(pack: EmojiPack) {
             :src="selectedAsset.url"
             :alt="selectedAsset.alt_text" /><strong>{{ selectedAsset.original_name }}</strong
           ><small class="secondary-text"
-            >{{ formatBytes(selectedAsset.byte_size) }} · {{ formatDate(selectedAsset.created_at) }}</small
+            >{{ formatBytes(selectedAsset.byte_size) }} · {{ formatDate(selectedAsset.created_at) }} ·
+            {{
+              selectedAsset.storage_backend === 's3' ? selectedAsset.storage_label || '对象存储' : '本地存储'
+            }}</small
           ><TextBox
             v-model:Text="altText"
             Header="图片说明"

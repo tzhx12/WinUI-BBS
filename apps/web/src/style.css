@@ -2384,11 +2384,18 @@ html.theme-dark {
   margin-top: 4px;
 }
 .user-avatar-link {
+  display: inline-flex;
   flex-shrink: 0;
-}
-.user-avatar-link > button {
   padding: 2px;
-  min-width: 0;
+  border-radius: 50%;
+  text-decoration: none;
+}
+.user-avatar-link:hover {
+  background: var(--subtle-secondary);
+}
+.user-avatar-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .editor-draft-status {
   color: var(--text-secondary);

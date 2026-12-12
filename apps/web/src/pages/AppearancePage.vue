@@ -26,18 +26,17 @@ const accentOptions = [
   { value: 'gold', label: '金色' },
 ]
 const scaleLabel = computed(() => `${fontScale.value}%`)
-const lightTheme = computed({
-  get: () => site.theme.value === 'light',
-  set: (checked: boolean) => {
-    if (checked) setTheme('light')
-  },
-})
-const darkTheme = computed({
-  get: () => site.theme.value === 'dark',
-  set: (checked: boolean) => {
-    if (checked) setTheme('dark')
-  },
-})
+function themeChoice(mode: 'light' | 'dark' | 'system') {
+  return computed({
+    get: () => site.themePreference.value === mode,
+    set: (checked: boolean) => {
+      if (checked) site.setTheme(mode)
+    },
+  })
+}
+const lightTheme = themeChoice('light')
+const darkTheme = themeChoice('dark')
+const systemTheme = themeChoice('system')
 let resetting = false
 watch(compactNavigation, (value) => {
   if (!resetting) localStorage.setItem('forum-compact-navigation', String(value))
@@ -57,17 +56,13 @@ watch(accent, (value) => {
   document.documentElement.dataset.accent = String(value)
   if (!resetting) localStorage.setItem('forum-accent', String(value))
 })
-function setTheme(value: 'light' | 'dark') {
-  site.theme.value = value
-  localStorage.setItem('forum-theme', value)
-}
 async function reset() {
   resetting = true
   try {
     compactNavigation.value = false
     fontScale.value = 100
     accent.value = 'blue'
-    site.theme.value = 'light'
+    site.themePreference.value = 'light'
     await nextTick()
     localStorage.removeItem('forum-compact-navigation')
     localStorage.removeItem('forum-font-scale')
@@ -91,11 +86,11 @@ async function reset() {
       <p class="secondary-text appearance-description">更改会立即应用，并保存在当前浏览器中。</p>
       <section class="surface-card appearance-section">
         <h2>主题</h2>
-        <RadioButtons Header="颜色模式"
-          ><RadioButton Content="浅色" v-model:IsChecked="lightTheme" /><RadioButton
-            Content="深色"
-            v-model:IsChecked="darkTheme"
-        /></RadioButtons>
+        <RadioButtons Header="颜色模式">
+          <RadioButton Content="浅色" v-model:IsChecked="lightTheme" />
+          <RadioButton Content="深色" v-model:IsChecked="darkTheme" />
+          <RadioButton Content="跟随系统" v-model:IsChecked="systemTheme" />
+        </RadioButtons>
       </section>
       <section class="surface-card appearance-section">
         <h2>界面密度</h2>

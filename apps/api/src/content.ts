@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FastifyRequest } from 'fastify'
@@ -12,13 +12,7 @@ import { contentLimits, userMediaLimits } from './settings.js'
 import { imageTypes, mediaError } from './media.js'
 import { stageFile } from './staging.js'
 import { validateStagedImage } from './images.js'
-import {
-  deleteStoredFile,
-  monitorStorage,
-  putStoredFile,
-  withStorageLock,
-  type StoredFile,
-} from './storage.js'
+import { withStorageWrite } from './storage.js'
 
 export const editorBodySchema = z
   .object({
@@ -244,7 +238,6 @@ export async function withSubmission<T>(
   root: string,
   action: (client: PoolClient) => Promise<T>,
 ) {
-  const files: StoredFile[] = []
   const refs = new Set(
     body.blocks
       .filter((b) => b.type === 'image')
@@ -253,58 +246,50 @@ export async function withSubmission<T>(
   )
   if (attachments.length !== refs.size || attachments.some((a) => !refs.has(a.id)))
     throw mediaError('待发图片不完整，请重新选择图片')
-  const work = async () => {
-    if (attachments.length) await monitorStorage(root)
-    try {
-      return await inTransaction(async (client) => {
-        // Keep one lock order for replies with and without attachments: author, then post.
-        await client.query('SELECT uid FROM users WHERE uid=$1 FOR NO KEY UPDATE', [uid])
-        if (attachments.length) {
-          const permission = await client.query(
-            `SELECT 1 FROM group_memberships gm JOIN group_permissions gp ON gp.group_id=gm.group_id WHERE gm.user_uid=$1 AND gp.permission_key='media.use' AND (gm.expires_at IS NULL OR gm.expires_at>NOW()) LIMIT 1`,
-            [uid],
-          )
-          if (!permission.rowCount) throw mediaError('当前用户组没有图片上传权限', 403)
-          const limits = await userMediaLimits(uid, client)
-          const usage = await client.query<{ bytes: string }>(
-            "SELECT COALESCE(SUM(byte_size),0)::text AS bytes FROM media_assets WHERE created_by=$1 AND NOT remote_cached AND collection<>'site_icon'",
-            [uid],
-          )
-          if (
-            Number(usage.rows[0]!.bytes) + attachments.reduce((sum, a) => sum + a.bytes, 0) >
-            limits.storageBytes
-          )
-            throw mediaError('图床容量不足', 409)
-          for (const a of attachments) {
-            const key = `${randomUUID()}${imageTypes.get(a.mime)}`
-            const stored = await putStoredFile(
-              root,
-              key,
-              await readFile(a.path),
-              a.mime,
-              client,
-              body.blocks
-                .filter((block) => block.type === 'image')
-                .map((block) => String((block.data.file as { url: string }).url).replace(/^\/uploads\//, '')),
-            )
-            files.push(stored)
-            await client.query(
-              "INSERT INTO media_assets(storage_key,original_name,mime_type,byte_size,alt_text,collection,created_by,storage_backend,storage_location) VALUES($1,$2,$3,$4,$2,'library',$5,$6,$7)",
-              [key, a.name, a.mime, a.bytes, uid, stored.storage_backend, stored.storage_location],
-            )
-            for (const block of body.blocks)
-              if (block.type === 'image' && (block.data.file as { url: string }).url === a.id)
-                block.data.file = { url: `/uploads/${key}` }
-          }
-        }
-        return action(client)
-      })
-    } catch (error) {
-      await Promise.all(files.map((file) => deleteStoredFile(root, file)))
-      throw error
-    } finally {
-      if (attachments.length) await monitorStorage(root)
-    }
+  const lockAuthor = async (client: PoolClient) => {
+    await client.query('SELECT uid FROM users WHERE uid=$1 FOR NO KEY UPDATE', [uid])
   }
-  return attachments.length ? withStorageLock(work) : work()
+  if (!attachments.length)
+    return inTransaction(async (client) => {
+      await lockAuthor(client)
+      return action(client)
+    })
+  const images = body.blocks.filter((block) => block.type === 'image')
+  const excluded = images.map((block) => {
+    const { url } = block.data.file as { url: string }
+    return URL.parse(url, 'http://forum.local')?.pathname.replace(/^\/uploads\//, '') ?? ''
+  })
+  return withStorageWrite(
+    root,
+    async (client, store) => {
+      await lockAuthor(client)
+      const permission = await client.query(
+        `SELECT 1 FROM group_memberships gm JOIN group_permissions gp ON gp.group_id=gm.group_id WHERE gm.user_uid=$1 AND gp.permission_key='media.use' AND (gm.expires_at IS NULL OR gm.expires_at>NOW()) LIMIT 1`,
+        [uid],
+      )
+      if (!permission.rowCount) throw mediaError('当前用户组没有图片上传权限', 403)
+      const limits = await userMediaLimits(uid, client)
+      const usage = await client.query<{ bytes: string }>(
+        "SELECT COALESCE(SUM(byte_size),0)::text AS bytes FROM media_assets WHERE created_by=$1 AND NOT remote_cached AND collection<>'site_icon'",
+        [uid],
+      )
+      if (
+        Number(usage.rows[0]!.bytes) + attachments.reduce((sum, a) => sum + a.bytes, 0) >
+        limits.storageBytes
+      )
+        throw mediaError('图床容量不足', 409)
+      for (const a of attachments) {
+        const key = `${randomUUID()}${imageTypes.get(a.mime)}`
+        const stored = await store(key, a, a.mime)
+        await client.query(
+          "INSERT INTO media_assets(storage_key,original_name,mime_type,byte_size,alt_text,collection,created_by,storage_backend,storage_location) VALUES($1,$2,$3,$4,$2,'library',$5,$6,$7)",
+          [key, a.name, a.mime, a.bytes, uid, stored.storage_backend, stored.storage_location],
+        )
+        for (const block of images)
+          if ((block.data.file as { url: string }).url === a.id) block.data.file = { url: `/uploads/${key}` }
+      }
+      return action(client)
+    },
+    excluded,
+  )
 }
